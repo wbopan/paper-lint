@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -x "$ROOT/.venv/bin/paper-lint" ]; then
+  exec "$ROOT/.venv/bin/paper-lint" "$@"
+fi
+if [ -x "$ROOT/.venv/bin/python" ]; then
+  PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" exec "$ROOT/.venv/bin/python" -m paper_lint.cli "$@"
+fi
+PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m paper_lint.cli "$@"

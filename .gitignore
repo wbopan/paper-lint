@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+data/corpus_pdfs/
+data/blind_review_results.json
+data/acl_awards_batch.json
+reports/
+.DS_Store

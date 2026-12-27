@@ -1,0 +1,859 @@
+#!/usr/bin/env python3
+"""Comprehensive unit & end-to-end regression tests for paper-lint v1.0.0."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from paper_lint.figure_lint.checker import check_cross_figure_consistency, _infer_figure_type_from_geometry, extract_tex_figures
+from paper_lint.pdf_parser import APP_EXPLICIT_RE, APP_HEAD_RE, POST_CONCL_RE, Paragraph, ParsedPaper, find_truncated_dot_abbrs, is_margin_line_number, parse_paper_pdf
+from paper_lint.tex_utils import check_tex_pdf_consistency, load_tex_project
+from paper_lint.writing_lint.reference import compute_bigram_novelty, compute_corpus_lexical_rarity
+from paper_lint.writing_lint.stats import (
+    AI_CLICHE_WORDS,
+    AUX_BE_MODAL,
+    CAUSAL_RE,
+    COMMA_PIVOT_RE,
+    DEFENSIVE_HEDGE_RE,
+    END_APPENDIX_RE,
+    FIGURATIVE_VERB_RE,
+    FUNC_WORDS,
+    GERUND_OPENER_RE,
+    PRONOUN_OPENER_RE,
+    SCOREBOARD_RE,
+    SIGNPOST_RE,
+    SPELLED_NUM_RE,
+    STAT_CLUTTER_RE,
+    TAIL_CAVEAT_RE,
+    TAIL_PAREN_RE,
+    TAIL_PARTICIPLE_RE,
+    analyze_citations_in_text,
+    analyze_reference_lineage,
+    compute_paragraph_coherence,
+    count_data_numbers,
+    count_sentence_concepts,
+    find_acronyms_and_definitions,
+    find_modifier_stacks,
+    metric_dimension_profile,
+    split_sentences,
+)
+from paper_lint.zlab_lint.checker import run_zlab_checks
+
+
+def test_numbers_and_citations_anti_evasion():
+    # Standard exclusions
+    s = "In Figure 1 and Section 3.2 (Smith et al., 2020; Lee et al., 2021), GPT-6.2 achieves 84.2% (+3.1 pp) on 80 tasks."
+    nums = count_data_numbers(s, "author_year")
+    assert len(nums) == 3, f"Expected 3 data numbers, got {nums}"
+
+    # Codex R1 High 6 regressions: MUST NOT swallow data numbers as citations or model names!
+    s_ay_hack = "Results (81, 73, 54 and 32 in 2021)."
+    cleaned, ci, _, _, _ = analyze_citations_in_text(s_ay_hack, "author_year")
+    assert ci == 0, f"Numeric parenthetical falsely counted as citation: {ci}"
+    assert len(count_data_numbers(s_ay_hack, "author_year")) == 4, f"Expected 4 numbers, got {count_data_numbers(s_ay_hack, 'author_year')}"
+
+    s_num_hack = "Scores [87, 91, 90, 95]."
+    _, ci2, _, _, _ = analyze_citations_in_text(s_num_hack, "numbered", max_ref_num=50)
+    assert ci2 == 0, f"Score array falsely counted as citation: {ci2}"
+    assert len(count_data_numbers(s_num_hack, "numbered", max_ref_num=50)) == 4
+
+    s_var = "Compare V 78 against K 65 in Task 4."
+    assert len(count_data_numbers(s_var, "author_year")) == 2, f"Expected [78, 65], got {count_data_numbers(s_var, 'author_year')}"
+
+    s_model = "We evaluate gemini-3.8-flash on 100 prompts."
+    nums_m = count_data_numbers(s_model, "author_year")
+    assert nums_m == ["100"], f"Model version leaked into numbers: {nums_m}"
+
+    # Spelled-out percentages/decimals anti-hack
+    s_spelled = "Accuracy improves by twenty-four percent and latency drops seven point two."
+    assert len(SPELLED_NUM_RE.findall(s_spelled)) == 2
+    assert len(count_data_numbers(s_spelled, "author_year")) == 2
+
+
+def test_citations_narrative_and_laundry():
+    s = "Many methods (Smith et al., 2020; Jones, 2021; Lee, 2021; Kim, 2022) follow Brown et al. (2020)."
+    _, n_inst, n_grp, grp_sizes, n_narr = analyze_citations_in_text(s, "author_year")
+    assert n_inst == 5 and n_grp == 2 and grp_sizes == [4, 1] and n_narr == 1
+
+    s2 = "Prior work [1, 3-5] was extended by Vaswani et al. [12]."
+    _, n_inst2, n_grp2, grp_sizes2, n_narr2 = analyze_citations_in_text(s2, "numbered")
+    assert n_inst2 == 5 and n_grp2 == 2 and grp_sizes2 == [4, 1] and n_narr2 == 1
+
+
+def test_metric_dims_and_concepts_codex_regressions():
+    # Codex R1 High 8: 'accuracy' must match, 'paired training' must NOT match stat_tests!
+    d_acc, _ = metric_dimension_profile("Our model reaches 92.1% accuracy on the test set.")
+    assert d_acc == 1, f"Expected 1 dim for 'accuracy', got {d_acc}"
+    d_pair, _ = metric_dimension_profile("We perform paired training across two views.")
+    assert d_pair == 0, f"'paired training' falsely triggered stat_tests: {d_pair}"
+
+    # Codex R1 High 8: enclosing parens must NOT hide inner acronyms!
+    c_plain = count_sentence_concepts("We test AB, CD, EF, GH and IJ here.", "author_year")
+    c_paren = count_sentence_concepts("We test (AB, CD, EF, GH and IJ) here.", "author_year")
+    assert len(c_plain) >= 5 and len(c_paren) >= 5, f"Parens masked inner acronyms: plain={c_plain}, paren={c_paren}"
+
+    # Comma-separated acronym list must NOT mark AB, CD, EF as 'explained'!
+    _, unexp = find_acronyms_and_definitions("We evaluate AB, CD, EF, and GH on standard benchmarks.")
+    unexp_set = {x["acronym"] for x in unexp}
+    assert {"AB", "CD", "EF", "GH"} <= unexp_set, f"Comma falsely marked acronyms as defined: {unexp_set}"
+
+
+def test_flow_transitions_and_codex_mined_features():
+    for w in ("importantly", "notably", "crucially", "moreover", "furthermore"):
+        assert w not in AI_CLICHE_WORDS
+    assert COMMA_PIVOT_RE.search("Models clear unit tests, yet task difficulty remains flat.")
+    assert PRONOUN_OPENER_RE.search("However, it converges quickly on large graphs.")
+    assert GERUND_OPENER_RE.search("Evaluating construction across four domains requires isolation.")
+    assert END_APPENDIX_RE.search("Full ablations confirm stability (see Appendix B).")
+    assert len(STAT_CLUTTER_RE.findall("Accuracy is 84.2% (95% CI, P95=17s, p < 0.01, ± 1.2%).")) >= 4
+
+
+def test_bigram_novelty_and_rare_verb_blacklist():
+    ref_bg = {"n_docs": 100, "df": {"language model": 50, "neural network": 60}}
+    bn = compute_bigram_novelty({"language model": 5, "staged attack": 3, "static realism": 2}, 1000, ref_bg)
+    assert bn["unseen_bigram_per_1000w"] == 5.0
+    assert [x["phrase"] for x in bn["top_unseen_bigrams"]] == ["staged attack", "static realism"]
+
+    ref_v = {"n_docs": 100, "df": {"evaluate": 80}}
+    lr = compute_corpus_lexical_rarity({"gate": 5, "string": 4, "harvested": 3}, 1000, ref_v)
+    words_flagged = [x["word"] for x in lr["top_rare_verb_adj_words"]]
+    assert "harvested" in words_flagged and "gate" not in words_flagged and "string" not in words_flagged
+
+
+def test_paragraph_coherence_includes_2sent_paragraphs():
+    def _make_p(txt: str) -> Paragraph:
+        return Paragraph(
+            zone="main_core", section="1 Intro", page_start=1, page_end=1, col=0, text=txt,
+            n_lines=4, last_line_words=8, last_line_text="tail words here.", is_widow_line=False, is_widow_para=False,
+            has_leadin_bold=False, leadin_text="", total_chars=len(txt), mono_chars=0,
+            inline_bold_chars=0, inline_bold_phrases=[], mono_tokens=[], italic_chars=0,
+            italic_phrases=[], is_list_item=False,
+        )
+
+    two_sent_jumpy = _make_p(
+        "Quantum entanglement alters photon polarization across long fibers. "
+        "Medieval guilds regulated bread prices during winter famines."
+    )
+    c, j, _ = compute_paragraph_coherence([two_sent_jumpy])
+    assert j == 100.0, f"2-sentence jumpy paragraph should NOT bypass coherence check (got c={c}, j={j})"
+
+
+def test_multifile_tex_and_zlab_checks():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "sections").mkdir()
+        (root / "sections" / "eval.tex").write_text(
+            r"""\section{Evaluation}
+We use \texttt{"valid_code"} and "bad straight" quotes.
+\includegraphics[width=\linewidth]{fig1.pdf}
+See Figure \ref{fig:1} and \begin{tabular}[t]{l|c} A & 1 \\ \end{tabular}
+""",
+            encoding="utf-8",
+        )
+        (root / "main.tex").write_text(
+            r"""\documentclass{article}
+\graphicspath{{figs/}}
+\begin{document}
+\section{Introduction}
+Some intro text.
+\input{sections/eval}
+\bibliography{myrefs}
+\end{document}
+""",
+            encoding="utf-8",
+        )
+        (root / "myrefs.bib").write_text("@inproceedings{a2020, title={Foo}, year={2020}, booktitle={NeurIPS}}\n", encoding="utf-8")
+        proj = load_tex_project(root / "main.tex")
+        assert len(proj.source_files) == 2
+        assert len(proj.bib_paths) == 1 and proj.bib_paths[0].name == "myrefs.bib"
+
+        dummy = ParsedPaper(
+            path=str(root / "main.pdf"), n_pages=8, page_width=612.0, page_height=792.0,
+            is_two_col=True, body_size=10.0, body_font="Times", citation_style="author_year",
+            main_body_pages=8, main_core_end_page=8, last_main_page_bottom_gap_lines=0.2,
+            ref_start_page=9, app_start_page=None, abstract_text="", abstract_lines=10,
+            sections=[], paragraphs=[], captions=[], tables=[], figure_regions=[],
+            n_references=50, ref_raw_text="", ref_entries=[], display_eq_count=0,
+            hyphen_broken_tails=[], orphan_headings=[], overfull_lines=[],
+            hyphen_ladders=[], mid_page_floats=[], page_figure_counts={},
+            page_table_counts={}, page_whitespace_frac={},
+        )
+        res = run_zlab_checks(dummy, tex_proj=proj)
+        by_rule = {f["rule"]: f for f in res["findings"]}
+        assert "FG.1" in by_rule, "Should detect vertical line inside \\input subfile with [t] option"
+        assert "sections/eval.tex:" in by_rule["FG.1"]["source_loc"], f"Expected subfile line locator, got {by_rule['FG.1']}"
+        assert "F.8" in by_rule and "bad straight" in by_rule["F.8"]["search"]
+        assert "F.9" in by_rule and "sections/eval.tex:" in by_rule["F.9"]["source_loc"]
+
+    assert is_margin_line_number(
+        {"text": "380", "bbox": (331.2, 766.7, 344.5, 774.7), "size": 8.0, "font": "NimbusSanL-Bold", "color": 0xBFBFBF},
+        595.3, 841.9,
+    )
+    assert not is_margin_line_number(
+        {"text": "380", "bbox": (331.2, 766.7, 344.5, 774.7), "size": 10.9, "font": "NimbusRomNo9L-Regu", "color": 0x000000},
+        595.3, 841.9,
+    )
+
+
+def test_geometry_figure_type_and_cli_contract():
+    # Renaming a plot to 'overview.pdf' must NOT fool geometry-based inference!
+    plot_feats = {"n_num_labels_total": 22, "num_share_pct": 38.0, "n_rounded": 0, "words": 58}
+    assert _infer_figure_type_from_geometry(plot_feats, "Overview of results") == "plot"
+
+    # Empty pillar set (--only figure --no-figlint) MUST return non-zero exit code 2!
+    iclr_pdf = ROOT / "data" / "corpus_pdfs" / "iclr2022_oral_f9e34879.pdf"
+    if iclr_pdf.exists():
+        # Verify Codex R1 Critical 2 fix on real ICLR Oral wrapfigure PDF
+        p = parse_paper_pdf(iclr_pdf, max_pages=12)
+        assert p.parse_integrity_ok, f"ICLR Oral parse integrity failed: {p.parse_integrity_errors}"
+        mw = sum(len(x.text.split()) for x in p.paragraphs if x.zone == "main_core")
+        assert mw > 3000, f"Expected >3000 main words on ICLR Oral, got {mw}"
+
+        cp = subprocess.run(
+            [str(ROOT / "paper-lint"), str(iclr_pdf), "--only", "figure", "--no-figlint"],
+            capture_output=True, text=True,
+        )
+        assert cp.returncode == 2, f"Empty pillar set must exit 2, got {cp.returncode}: {cp.stderr}"
+
+
+    # OSDI regression: lowercase 'a subprogram...' must NEVER match APP_HEAD_RE!
+    assert not APP_HEAD_RE.match("a subprogram in a tensor program, then replacing P0 with P1")
+    assert APP_HEAD_RE.match("Appendix A: Additional Proofs")
+    assert APP_HEAD_RE.match("A. Additional Experiments")
+    osdi_pdf = ROOT / "data" / "corpus_pdfs" / "osdi21_wang.pdf"
+    if osdi_pdf.exists():
+        po = parse_paper_pdf(osdi_pdf, max_pages=18)
+        assert po.parse_integrity_ok, f"OSDI parse integrity failed: {po.parse_integrity_errors}"
+        omw = sum(len(x.text.split()) for x in po.paragraphs if x.zone == "main_core")
+        assert omw > 5000, f"Expected >5000 main words on OSDI paper, got {omw}"
+
+
+def test_truncated_dot_abbrs_and_reference_lineage():
+    s = "In Fig. 1 (vs. Table 2, et al., e.g. baseline), we plot Abst. Temp. Upd. and Diff. med. unc. scores."
+    dots = find_truncated_dot_abbrs(s)
+    for expected in ("Abst.", "Temp.", "Upd.", "Diff.", "med.", "unc."):
+        assert expected in dots
+    for std in ("Fig.", "vs.", "al."):
+        assert std not in dots
+
+    entries = [
+        "Vaswani et al. Attention is all you need. NeurIPS 2017.",
+        "Devlin et al. BERT. NAACL 2019.",
+        "Author A. Recent preprint. arXiv preprint arXiv:2501.01234, 2025.",
+        "Some Blog. Tool docs. https://www.example.com/docs, 2026.",
+        "Author B. Another paper. ACL 2026.",
+    ]
+    res = analyze_reference_lineage(entries, "\n".join(entries))
+    assert res["ref_web_only_pct"] == 20.0, f"'www.' URL falsely treated as WWW conference: {res}"
+
+
+def test_redteam_r2_anti_exploit_regressions():
+    # 1. Model version regex must NOT swallow "GPT 77.0%" or "GPT 77.0"
+    n_pct = count_data_numbers("GPT 77.0% beats Llama 62.5% while GPT-4 and Gemini 2.5 and ResNet-50 stay flat.", "author_year")
+    assert "77.0%" in n_pct and "62.5%" in n_pct, f"Scores swallowed by model regex: {n_pct}"
+    assert not any(x in n_pct for x in ("4", "2.5", "50")), f"Model versions leaked as data nums: {n_pct}"
+
+    # 2. 2-word fragment sentences must NOT be dropped by split_sentences
+    sents = split_sentences("It works. We win. They lose. Models improve rapidly.")
+    assert len(sents) == 4, f"2-word fragments dropped: {sents}"
+
+    # 3. Out-of-range numbered citations [51] past 45-ref bib must NOT count as valid citations
+    _, n_inst, n_grp, _, _ = analyze_citations_in_text("Smith [51] reports strong gains [52].", "numbered", max_ref_num=45)
+    assert n_inst == 0 and n_grp == 0, f"Out-of-range [51]/[52] accepted for 45-ref bib: {n_inst}/{n_grp}"
+
+    # 4. Same-line \input{a}\input{b}, preamble \newcommand appendix trap, \let\plotcmd\includegraphics, \iffalse, \cref{a,b}
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "a.tex").write_text(r"\section{Intro}\label{sec:a} See \cref{sec:a,sec:b}.", encoding="utf-8")
+        (root / "b.tex").write_text(r"\section{Eval}\label{sec:b} \plotcmd{fig_alias.pdf} \iffalse \includegraphics{dead.pdf} \fi", encoding="utf-8")
+        (root / "main.tex").write_text(
+            r"""\documentclass{article}
+\newcommand{\appendixtitle}{Supplementary Material}
+\let\plotcmd\includegraphics
+\begin{document}
+\input{a.tex}\input{b.tex}
+\end{document}
+""",
+            encoding="utf-8",
+        )
+        proj = load_tex_project(root / "main.tex")
+        assert len(proj.source_files) == 3, f"Same-line dual \\input missed a file: {proj.source_files}"
+        assert proj.appendix_offset == -1, f"Preamble macro falsely set appendix_offset={proj.appendix_offset}"
+        figs = extract_tex_figures(root / "main.tex", is_two_col=False, tex_proj=proj)
+        rels = [f["rel_path"] for f in figs]
+        assert "fig_alias.pdf" in rels and "dead.pdf" not in rels, f"Alias or \\iffalse check failed: {rels}"
+        assert all(f["zone"] == "main" for f in figs), f"Preamble macro demoted main fig to appendix: {figs}"
+
+    # 5. "A Better Model" must NOT match appendix regexes; British "Acknowledgements" MUST match POST_CONCL_RE
+    assert not APP_HEAD_RE.match("A Better Model")
+    assert not APP_EXPLICIT_RE.match("A Better Model")
+    assert POST_CONCL_RE.match("Acknowledgements") and POST_CONCL_RE.match("Acknowledgments")
+
+    # 6. 72-page ICLR Oral with 58-page Appendix must pass parse_integrity_ok!
+    big_iclr = ROOT / "data" / "corpus_pdfs" / "iclr2022_oral_ce3a910f.pdf"
+    if big_iclr.exists():
+        p72 = parse_paper_pdf(big_iclr)
+        assert p72.parse_integrity_ok, f"72-page ICLR Oral failed integrity due to long appendix: {p72.parse_integrity_errors}"
+
+
+def test_redteam_r3_regressions():
+    import pymupdf
+    from PIL import Image
+    import numpy as np
+    import pandas as pd
+    from paper_lint.figure_lint.checker import lint_one_figure_pdf
+    from paper_lint.zlab_lint.checker import _parse_bib_files
+    from paper_lint.tex_utils import _parse_latex_log
+    from paper_lint.report import sanitize_for_json
+
+    # 1. Macro arg #2 mapping (\chart{vector.pdf}{bars.png}), multiline \input, \iffalse\appendix\fi, \scalebox
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "a.tex").write_text(r"\section{Intro}\label {sec:a} See \ref {sec:a}.", encoding="utf-8")
+        (root / "main.tex").write_text(
+            r"""\documentclass{article}
+\newcommand{\chart}[2]{\includegraphics[width=3in]{#2}}
+\newcommand{\mycite}[1]{\cite{#1}}
+\begin{document}
+\iffalse\appendix\input{nonexistent.tex}\fi
+\input
+{a.tex}
+\begin{figure}\scalebox{0.1}{\chart{vector.pdf}{bars.png}}\caption{Test}\end{figure}
+\end{document}
+""",
+            encoding="utf-8",
+        )
+        proj = load_tex_project(root / "main.tex")
+        assert len(proj.source_files) == 2, f"Multiline \\input failed: {proj.source_files}"
+        assert not proj.unresolved_inputs, f"\\iffalse \\input leaked: {proj.unresolved_inputs}"
+        assert proj.appendix_offset == -1, f"\\iffalse \\appendix leaked: {proj.appendix_offset}"
+        figs = extract_tex_figures(root / "main.tex", is_two_col=False, tex_proj=proj)
+        assert len(figs) == 1 and figs[0]["rel_path"] == "bars.png", f"Macro arg #2 not mapped: {figs}"
+        assert abs(figs[0]["outer_scale"] - 0.1) < 1e-6, f"\\scalebox not parsed: {figs}"
+
+        # Parenthesized BibTeX + natbib log warning
+        bib_p = root / "refs.bib"
+        bib_p.write_text("@article(dup1, title={Same Title}, year={2020})\n@article(dup2, title={Same Title}, year={2020})\n", encoding="utf-8")
+        entries = _parse_bib_files([bib_p])
+        assert len(entries) == 2 and {e["key"] for e in entries} == {"dup1", "dup2"}, f"Parenthesized bib failed: {entries}"
+
+        log_p = root / "main.log"
+        log_p.write_text("Package natbib Warning: Citation `bogus2025' on page 1 undefined on input line 12.\n", encoding="utf-8")
+        _, _, ucites, _, _ = _parse_latex_log(log_p)
+        assert "bogus2025" in ucites, f"natbib undefined citation missed: {ucites}"
+
+        # Underprint Z-order occlusion: text painted BEFORE full-bleed PNG must be flagged!
+        arr = np.full((300, 450, 3), 255, dtype=np.uint8)
+        arr[50:250, 80:140] = [40, 100, 200]
+        png_p = root / "bars.png"
+        Image.fromarray(arr).save(png_p)
+        doc = pymupdf.open()
+        pg = doc.new_page(width=450, height=300)
+        pg.insert_text((30, 50), "Hidden text painted underneath opaque image!", fontsize=11)
+        pg.insert_image(pg.rect, filename=str(png_p))
+        up_pdf = root / "underprint.pdf"
+        doc.save(up_pdf)
+        doc.close()
+        ref_df = pd.read_csv(ROOT / "paper_lint" / "data" / "figlint_features.csv")
+        res = lint_one_figure_pdf(up_pdf, 3.0, "Performance chart", ref_df)
+        rules = {(z["rule"], z["severity"]) for z in res["zlab_fig_flags"]}
+        assert ("FG.invisible_text", "FAIL") in rules and ("FG.raster_wrapped", "FAIL") in rules, f"Underprint missed: {rules}"
+
+    # 2. Leading numbers inside author-year citation parens must NOT be swallowed; alpha [DMNS06] must count!
+    nums_ay = count_data_numbers("Results (81%, 73%, 54% in Smith et al., 2020) match [DMNS06].", "author_year")
+    assert len(nums_ay) == 3, f"Numbers inside citation parens swallowed: {nums_ay}"
+    _, n_i, n_g, _, _ = analyze_citations_in_text("Following [DMNS06] and [Vas17, Dev19], we show gains.", "author_year")
+    assert n_i == 3 and n_g == 2, f"Alpha citations missed: {n_i}/{n_g}"
+
+    # 3. NUL control character sanitization
+    assert "\x00" not in sanitize_for_json("hello\x00world")["text"] if False else "\x00" not in sanitize_for_json("hello\x00world")
+
+    # 4. Affiliation "1 ..." must NOT swallow Abstract on ACL/NAACL 2021 papers
+    for fname in ("acl_2021_acl_long_569.pdf", "acl_2021_naacl_main_185.pdf"):
+        fp = ROOT / "data" / "corpus_pdfs" / fname
+        if fp.exists():
+            pp = parse_paper_pdf(fp, max_pages=12)
+            assert len(pp.abstract_text.split()) >= 40, f"Abstract swallowed on {fname}: {len(pp.abstract_text.split())}w"
+
+
+def test_redteam_r4_regressions():
+    import pymupdf
+    import pandas as pd
+    from paper_lint.tex_utils import _parse_latex_log, _mask_iffalse_preserve_lines
+    from paper_lint.figure_lint.checker import lint_one_figure_pdf
+
+    # 1. 79-col line-wrapped undefined reference in main.log + summary line
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        log_p = root / "main.log"
+        log_p.write_text(
+            "LaTeX Warning: Reference `sec:experiments-main-benchmark-evaluation'\non page 3 undefined on input line 42.\n"
+            "LaTeX Warning: There were undefined references.\n",
+            encoding="utf-8",
+        )
+        _, urefs, _, _, _ = _parse_latex_log(log_p)
+        assert "sec:experiments-main-benchmark-evaluation" in urefs, f"Wrapped log undef ref missed: {urefs}"
+
+        # 2. Macro with optional [default] #1 + active \iffalse...\else...\fi branch
+        (root / "main.tex").write_text(
+            r"""\documentclass{article}
+\newcommand{\chart}[2][3in]{\includegraphics[width=#1]{#2}}
+\begin{document}
+\begin{figure}\chart{bad.png}\caption{Test}\end{figure}
+\iffalse\includegraphics{dead.pdf}\else\includegraphics{alive.png}\fi
+\end{document}
+""",
+            encoding="utf-8",
+        )
+        proj = load_tex_project(root / "main.tex")
+        figs = extract_tex_figures(root / "main.tex", is_two_col=False, tex_proj=proj)
+        rels = [f["rel_path"] for f in figs]
+        assert "bad.png" in rels and "alive.png" in rels and "dead.pdf" not in rels, f"Optional-arg macro or \\else branch failed: {rels}"
+
+        # 3. Blank PDF figure must FAIL with FG.blank_figure
+        doc = pymupdf.open()
+        doc.new_page(width=300, height=200)
+        bpdf = root / "blank.pdf"
+        doc.save(bpdf)
+        doc.close()
+        ref_df = pd.read_csv(ROOT / "paper_lint" / "data" / "figlint_features.csv")
+        bres = lint_one_figure_pdf(bpdf, 3.0, "Blank chart", ref_df)
+        assert any(z["rule"] == "FG.blank_figure" and z["severity"] == "FAIL" for z in bres["zlab_fig_flags"]), f"Blank figure missed: {bres['zlab_fig_flags']}"
+
+    # 4. Square-bracket natbib author-year citations [Smith et al., 2020] AND "scale of [1,5]" math interval rejection
+    _, ni, ng, _, _ = analyze_citations_in_text("Prior work [Smith et al., 2020; Lee and Kim, 2021] shows gains.", "author_year")
+    assert ni == 2 and ng == 1, f"Square-bracket natbib missed: {ni}/{ng}"
+    _, ni2, ng2, _, _ = analyze_citations_in_text("We use an ordinal scale of [1, 5] across tasks.", "numbered", max_ref_num=48)
+    assert ni2 == 0 and ng2 == 0, f"Ordinal scale [1, 5] falsely treated as citation: {ni2}/{ng2}"
+
+    # 5. "target domain \citep{foo}" must NOT trigger C.5 (left word boundary on 'in')
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "main.tex").write_text(r"\documentclass{article}\begin{document}In the target domain \citep{foo}.\end{document}", encoding="utf-8")
+        proj = load_tex_project(root / "main.tex")
+        dummy = ParsedPaper(
+            path="x.pdf", n_pages=4, page_width=612, page_height=792, is_two_col=True, body_size=10.0,
+            body_font="Times", citation_style="author_year", main_body_pages=4, main_core_end_page=4,
+            last_main_page_bottom_gap_lines=0.0, ref_start_page=4, app_start_page=None, abstract_text="Abs.",
+            abstract_lines=2, sections=[], paragraphs=[], captions=[], tables=[], figure_regions=[],
+            n_references=45, ref_raw_text="", ref_entries=[], display_eq_count=0, hyphen_broken_tails=[],
+            orphan_headings=[], overfull_lines=[], hyphen_ladders=[], mid_page_floats=[],
+            page_figure_counts={}, page_table_counts={}, page_whitespace_frac={},
+        )
+        zres = run_zlab_checks(dummy, tex_path=root / "main.tex", tex_proj=proj)
+        assert not any(f["rule"] == "C.5" for f in zres["findings"]), f"False C.5 on 'domain \\citep': {zres['findings']}"
+
+    # 6. "7 APPENDIX" after References on iclr2022_oral_fb4a6b24.pdf must NOT be swallowed into References!
+    iclr_app = ROOT / "data" / "corpus_pdfs" / "iclr2022_oral_fb4a6b24.pdf"
+    if iclr_app.exists():
+        pa = parse_paper_pdf(iclr_app)
+        assert pa.app_start_page is not None and pa.app_start_page <= 16, f"7 APPENDIX missed on {iclr_app.name}: app_start={pa.app_start_page}"
+        assert pa.n_references < 120, f"References absorbed appendix on {iclr_app.name}: n_refs={pa.n_references}"
+
+
+def test_redteam_r5_regressions():
+    """R5 blind red-team regressions: build-dir log, multiply-defined labels, braceless/path-template macros,
+    \\ref* / \\figref, \\citestyle / multiline \\citep / roundnum & supernum, pre-ref \\appendix, glyphtounicode & \\end{document}."""
+    import tempfile
+    from paper_lint.figure_lint.checker import extract_tex_figures
+    from paper_lint.pdf_parser import ParsedPaper, Paragraph, parse_paper_pdf
+    from paper_lint.tex_utils import _parse_latex_log, check_tex_pdf_consistency, load_tex_project
+    from paper_lint.writing_lint.stats import analyze_citations_in_text, extract_text_metrics
+    from paper_lint.zlab_lint.checker import run_zlab_checks
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        # 1. Build-dir log resolution + multiply-defined labels
+        bdir = root / "build"
+        bdir.mkdir()
+        (root / "main.tex").write_text(
+            r"""\documentclass{article}
+\newcommand\secref[1]{Section~\ref{sec:#1}}
+\begin{document}
+\section{Intro}\label{sec:intro}
+See \secref{missing} and \ref*{sec:other}.
+\section{Method}\label{sec:intro}
+\end{document}
+""",
+            encoding="utf-8",
+        )
+        (bdir / "main.pdf").write_bytes(b"%PDF-1.4\n")
+        (bdir / "main.log").write_text(
+            "LaTeX Warning: Reference `sec:missing' on page 1 undefined on input line 5.\n"
+            "LaTeX Warning: Label `sec:intro' multiply defined.\n"
+            "LaTeX Warning: There were undefined references.\n"
+            "LaTeX Warning: There were multiply-defined labels.\n",
+            encoding="utf-8",
+        )
+        proj = load_tex_project(root / "main.tex", pdf_path=bdir / "main.pdf")
+        assert proj.log_path == (bdir / "main.log").resolve(), f"Did not prefer build/main.log: {proj.log_path}"
+        assert "sec:missing" in proj.log_undef_refs and "sec:intro" in proj.log_mult_labels
+
+        # 2. Braceless \newcommand\chart[1], path template assets/#1.pdf, \figref & \ref*
+        (root / "assets").mkdir()
+        (root / "assets" / "vec.pdf").write_bytes(b"%PDF-1.4\n")
+        (root / "macros.tex").write_text(
+            r"""\documentclass{article}
+\newcommand\chart[1]{\includegraphics[width=\linewidth]{#1}}
+\newcommand{\plotvec}[1]{\includegraphics[width=\linewidth]{assets/#1.pdf}}
+\newcommand{\figref}[1]{Figure~\ref{fig:#1}}
+\begin{document}
+\section{Intro}
+See \figref{acc} and \ref*{fig:lat}.
+\begin{figure}\chart{bad.png}\caption{Bad}\label{fig:acc}\end{figure}
+\begin{figure}\plotvec{vec}\caption{Good}\label{fig:lat}\end{figure}
+\end{document}
+""",
+            encoding="utf-8",
+        )
+        proj2 = load_tex_project(root / "macros.tex")
+        figs2 = extract_tex_figures(root / "macros.tex", is_two_col=False, tex_proj=proj2)
+        rels2 = [f["rel_path"] for f in figs2]
+        assert "bad.png" in rels2 and "assets/vec.pdf" in rels2, f"Macro expansion failed: {rels2}"
+        dummy = ParsedPaper(
+            path=str(bdir / "main.pdf"), n_pages=4, page_width=612, page_height=792, is_two_col=False, body_size=10.0,
+            body_font="Times", citation_style="author_year", main_body_pages=4, main_core_end_page=4,
+            last_main_page_bottom_gap_lines=0.0, ref_start_page=4, app_start_page=None, abstract_text="Abs.",
+            abstract_lines=2, sections=[], paragraphs=[], captions=[], tables=[], figure_regions=[],
+            n_references=45, ref_raw_text="", ref_entries=[], display_eq_count=0, hyphen_broken_tails=[],
+            orphan_headings=[], overfull_lines=[], hyphen_ladders=[], mid_page_floats=[],
+            page_figure_counts={}, page_table_counts={}, page_whitespace_frac={},
+        )
+        z2 = run_zlab_checks(dummy, tex_path=root / "macros.tex", tex_proj=proj2)
+        assert not any(f["rule"] == "FG.3" for f in z2["findings"]), f"False FG.3 on \\figref / \\ref*: {z2['findings']}"
+
+        # 3. \citestyle{authoryear}, multiline \citep after noun phrase, \input{glyphtounicode}, trailing draft after \end{document}
+        (root / "refs.bib").write_text("@article{k1,author={Smith, Alice},title={Recall Study},journal={ACL},year={2020}}\n", encoding="utf-8")
+        (root / "clean.tex").write_text(
+            r"""\documentclass{article}
+\input{glyphtounicode}
+\usepackage{natbib}
+\citestyle{authoryear}
+\begin{document}
+\section{Intro}
+Earlier studies of recall
+\citep{k1} show consistent improvements across tasks.
+\bibliography{refs}
+\end{document}
+% Trailing abandoned draft after \end{document} must be completely ignored!
+\section{Old Draft}
+See \citep{nonexistent_old_key} and \includegraphics{missing_old.pdf}.
+""",
+            encoding="utf-8",
+        )
+        proj3 = load_tex_project(root / "clean.tex")
+        assert not proj3.unresolved_inputs, f"glyphtounicode flagged as unresolved: {proj3.unresolved_inputs}"
+        assert "nonexistent_old_key" not in proj3.expanded_raw, "Content after \\end{document} leaked!"
+        z3 = run_zlab_checks(dummy, tex_path=root / "clean.tex", tex_proj=proj3)
+        bad3 = [f for f in z3["findings"] if f["rule"] in ("C.5", "C.7", "IN.unresolved_input") and f["severity"] == "FAIL"]
+        assert not bad3, f"False FAIL on natbib/glyph/enddoc: {bad3}"
+
+        # 4. Round-numeric natbib (numbers,round) must parse `(1, 2)` without matching equations `Eq. (1)`
+        _, ni_r, ng_r, _, _ = analyze_citations_in_text(
+            "Prior studies demonstrate gains (1, 2) while Eq. (3) defines the loss.",
+            "numbered", max_ref_num=30, natbib_num_style="round",
+        )
+        assert ni_r == 2 and ng_r == 1, f"Round-numeric natbib parse failed: ni={ni_r}, ng={ng_r}"
+
+
+def test_redteam_r6_regressions():
+    """R6 blind red-team regressions: \\subfile wrapper truncation, 2-level nested figure macros,
+    preamble appendix-raster macro FG.2, numeric natbib C.5, \\crefrange, and \\@input{child.aux}."""
+    import tempfile
+    from paper_lint.figure_lint.checker import extract_tex_figures
+    from paper_lint.pdf_parser import ParsedPaper
+    from paper_lint.tex_utils import _parse_aux_citations, load_tex_project
+    from paper_lint.zlab_lint.checker import run_zlab_checks
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        # 1. \subfile{intro} with its own \begin{document}...\end{document} must NOT truncate main.tex!
+        (root / "intro.tex").write_text(
+            r"""\documentclass[main.tex]{subfiles}
+\begin{document}
+\section{Introduction}
+Intro prose here.
+\end{document}
+""",
+            encoding="utf-8",
+        )
+        (root / "rest.tex").write_text(
+            r"""\documentclass[main.tex]{subfiles}
+\begin{document}
+\section{Method}
+\begin{figure}\includegraphics{bad.png}\caption{Bad}\label{fig:b}\end{figure}
+\begin{tabular}{|l|r|}a & b\end{tabular}
+\end{document}
+""",
+            encoding="utf-8",
+        )
+        (root / "main.tex").write_text(
+            r"""\documentclass{article}
+\usepackage{subfiles}
+\begin{document}
+\subfile{intro}
+\subfile{rest}
+\end{document}
+""",
+            encoding="utf-8",
+        )
+        proj = load_tex_project(root / "main.tex")
+        assert len(proj.source_files) == 3, f"Subfile truncated project: {proj.source_files}"
+        assert "bad.png" in proj.expanded_main and "|l|r|" in proj.expanded_main, "rest.tex missing from expanded_main!"
+
+        # 2. 2-level nested figure macro (\newcommand\img -> \newcommand\myfig)
+        (root / "nested.tex").write_text(
+            r"""\documentclass{article}
+\newcommand{\img}[1]{\includegraphics[width=\linewidth]{#1}}
+\newcommand{\myfig}[1]{\img{#1}}
+\begin{document}
+\begin{figure}\myfig{bad.png}\caption{Nested raster}\label{fig:n}\end{figure}
+\end{document}
+""",
+            encoding="utf-8",
+        )
+        proj_n = load_tex_project(root / "nested.tex")
+        figs_n = extract_tex_figures(root / "nested.tex", is_two_col=False, tex_proj=proj_n)
+        assert any(f["rel_path"] == "bad.png" for f in figs_n), f"Nested 2-level figure macro missed: {figs_n}"
+
+        # 3. Preamble appendix-only macro must NOT trigger FG.2; numeric natbib `in \citep{k1}` must NOT trigger C.5;
+        #    \crefrange{tab:a}{tab:b} must mark BOTH tables as referenced (no FG.3)!
+        (root / "app_num.tex").write_text(
+            r"""\documentclass{article}
+\usepackage[numbers]{natbib}
+\usepackage{cleveref}
+\newcommand{\appimg}{\includegraphics[width=\linewidth]{app.png}}
+\begin{document}
+\section{Intro}
+Described in \citep{k1}, see \crefrange{tab:a}{tab:b}.
+\begin{table}\caption{A}\label{tab:a}\end{table}
+\begin{table}\caption{B}\label{tab:b}\end{table}
+\appendix
+\section{Details}
+\begin{figure}\appimg\caption{App}\label{fig:app}\end{figure}
+\end{document}
+""",
+            encoding="utf-8",
+        )
+        proj_a = load_tex_project(root / "app_num.tex")
+        dummy_num = ParsedPaper(
+            path=str(root / "app_num.pdf"), n_pages=4, page_width=612, page_height=792, is_two_col=False, body_size=10.0,
+            body_font="Times", citation_style="numbered", main_body_pages=4, main_core_end_page=4,
+            last_main_page_bottom_gap_lines=0.0, ref_start_page=4, app_start_page=4, abstract_text="Abs.",
+            abstract_lines=2, sections=[], paragraphs=[], captions=[], tables=[], figure_regions=[],
+            n_references=40, ref_raw_text="", ref_entries=[], display_eq_count=0, hyphen_broken_tails=[],
+            orphan_headings=[], overfull_lines=[], hyphen_ladders=[], mid_page_floats=[],
+            page_figure_counts={}, page_table_counts={}, page_whitespace_frac={},
+        )
+        za = run_zlab_checks(dummy_num, tex_path=root / "app_num.tex", tex_proj=proj_a)
+        bad_rules = [f["rule"] for f in za["findings"] if f["rule"] in ("FG.2", "C.5", "FG.3") and f["severity"] == "FAIL"]
+        # Only fig:app is unreferenced; tab:a and tab:b must be referenced, and FG.2 / C.5 must NOT fire!
+        assert "FG.2" not in bad_rules and "C.5" not in bad_rules, f"False FG.2/C.5: {za['findings']}"
+        fg3_msgs = [f["message"] for f in za["findings"] if f["rule"] == "FG.3"]
+        assert all("tab:a" not in m and "tab:b" not in m for m in fg3_msgs), f"\\crefrange missed tab:a/tab:b: {fg3_msgs}"
+
+        # 4. Recursive \@input{sections.aux} in main.aux
+        (root / "sections.aux").write_text("\\citation{k1,k2}\n\\citation{k3}\n", encoding="utf-8")
+        (root / "main.aux").write_text("\\relax\n\\@input{sections.aux}\n", encoding="utf-8")
+        grps, keys = _parse_aux_citations(root / "main.aux")
+        assert grps == 2 and keys == ["k1", "k2", "k3"], f"Child aux recursion failed: {grps}, {keys}"
+
+
+def test_redteam_r7_regressions():
+    """R7 blind red-team regressions: \\begin{comment}, local macros.sty, \\input{\\figdir/plot}, \\import,
+    Eq. (??) fallback, \\begin{appendices}, 2-level nested ref macros, and C.8 under natbib [super]."""
+    import tempfile
+    from paper_lint.figure_lint.checker import extract_tex_figures
+    from paper_lint.pdf_parser import ParsedPaper, Paragraph
+    from paper_lint.tex_utils import load_tex_project
+    from paper_lint.zlab_lint.checker import run_zlab_checks
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        # 1. \begin{comment}...\end{comment} must mask old \appendix, old \includegraphics, old \input
+        (root / "comment.tex").write_text(
+            r"""\documentclass{article}
+\usepackage{comment}
+\begin{document}
+\section{Results}
+\begin{comment}
+\appendix
+\input{nonexistent_old}
+\includegraphics{dead.png}
+\end{comment}
+\begin{figure}\includegraphics{alive.png}\caption{Main PNG}\label{fig:m}\end{figure}
+\end{document}
+""",
+            encoding="utf-8",
+        )
+        p1 = load_tex_project(root / "comment.tex")
+        assert p1.appendix_offset == -1 and not p1.unresolved_inputs, f"comment block leaked: app={p1.appendix_offset}, unres={p1.unresolved_inputs}"
+        f1 = extract_tex_figures(root / "comment.tex", is_two_col=False, tex_proj=p1)
+        assert len(f1) == 1 and f1[0]["rel_path"] == "alive.png" and f1[0]["zone"] == "main", f"comment figure misclassified: {f1}"
+
+        # 2. Local macros.sty + \newcommand{\figdir}{figures} + \input{\figdir/plot} + \import + 2-level ref macros + \begin{appendices}
+        (root / "figures").mkdir()
+        (root / "figures" / "plot.tex").write_text(r"\begin{figure}\mychart{bad.png}\caption{Plot}\label{fig:p}\end{figure}", encoding="utf-8")
+        (root / "figures" / "imp.tex").write_text(r"\begin{figure}\includegraphics{imp.png}\caption{Imp}\label{fig:i}\end{figure}", encoding="utf-8")
+        (root / "macros.sty").write_text(
+            r"""\newcommand{\mychart}[1]{\includegraphics[width=\linewidth]{#1}}
+\newcommand{\tref}[1]{\ref{tab:#1}}
+\newcommand{\mytab}[1]{Table~\tref{#1}}
+""",
+            encoding="utf-8",
+        )
+        (root / "main.tex").write_text(
+            r"""\documentclass{article}
+\usepackage[numbers,super]{natbib}
+\usepackage{macros}
+\newcommand{\figdir}{figures}
+\begin{document}
+\section{Intro}
+Prior work shows gains.\citep{k1} See \mytab{acc}, Figure~\ref{fig:p}, Figure~\ref{fig:i}, and Figure~\ref{fig:a}.
+\begin{table}\caption{Acc}\label{tab:acc}\end{table}
+\input{\figdir/plot}
+\import{figures/}{imp.tex}
+\begin{appendices}
+\section{Extra}
+\begin{figure}\includegraphics{app.png}\caption{App}\label{fig:a}\end{figure}
+\end{appendices}
+\end{document}
+""",
+            encoding="utf-8",
+        )
+        p2 = load_tex_project(root / "main.tex")
+        f2 = extract_tex_figures(root / "main.tex", is_two_col=False, tex_proj=p2)
+        by_rel = {f["rel_path"]: f["zone"] for f in f2}
+        assert by_rel.get("bad.png") == "main" and by_rel.get("imp.png") == "main" and by_rel.get("app.png") == "appendix", f"sty/figdir/import/appendices failed: {by_rel}"
+
+        # 3. Verify nested ref macro (no FG.3), C.8 skipped for [super], and PDF fallback catches Eq. (??)
+        dummy_eq = ParsedPaper(
+            path=str(root / "nol.pdf"), n_pages=4, page_width=612, page_height=792, is_two_col=False, body_size=10.0,
+            body_font="Times", citation_style="numbered", main_body_pages=4, main_core_end_page=4,
+            last_main_page_bottom_gap_lines=0.0, ref_start_page=4, app_start_page=4, abstract_text="Abs.",
+            abstract_lines=2, sections=[],
+            paragraphs=[Paragraph(
+                zone="main_core", section="1 Intro", page_start=1, page_end=1, col=0, n_lines=2,
+                text="We use Eq. (??) to compute the objective for each model.",
+                last_line_words=5, last_line_text="objective for each model.",
+                is_widow_line=False, is_widow_para=False, has_leadin_bold=False, leadin_text="",
+                total_chars=57, mono_chars=0, inline_bold_chars=0, italic_chars=0,
+                inline_bold_phrases=[], mono_tokens=[], italic_phrases=[], is_list_item=False,
+            )],
+            captions=[], tables=[], figure_regions=[], n_references=40, ref_raw_text="", ref_entries=[],
+            display_eq_count=0, hyphen_broken_tails=[], orphan_headings=[], overfull_lines=[], hyphen_ladders=[],
+            mid_page_floats=[], page_figure_counts={}, page_table_counts={}, page_whitespace_frac={},
+        )
+        z2 = run_zlab_checks(dummy_eq, tex_path=root / "main.tex", tex_proj=p2)
+        z_fail_rules = [f["rule"] for f in z2["findings"] if f["severity"] == "FAIL"]
+        assert "AP.4" in z_fail_rules, f"Eq. (??) fallback missed: {z_fail_rules}"
+        assert "FG.3" not in z_fail_rules and "C.8" not in z_fail_rules, f"False FG.3 or super-C.8: {z2['findings']}"
+
+
+def test_redteam_r8_regressions():
+    """R8 blind red-team regressions: \\newcommand{\\loadsec}{\\input}, \\NewDocumentCommand in .sty,
+    bare 'in ??' fallback, \\RequirePackage[numbers,round/super]{natbib} in .sty, \\includegraphics{\\figdir/chart.pdf},
+    and \\newif\\ifcamera \\camerafalse conditional masking."""
+    import tempfile
+    from paper_lint.figure_lint.checker import extract_tex_figures
+    from paper_lint.pdf_parser import ParsedPaper, Paragraph
+    from paper_lint.tex_utils import load_tex_project
+    from paper_lint.zlab_lint.checker import run_zlab_checks
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "sections").mkdir()
+        (root / "figures").mkdir()
+        (root / "figures" / "chart.pdf").write_bytes(b"%PDF-1.4\n")
+        (root / "venue.sty").write_text(
+            r"""\RequirePackage[numbers,super]{natbib}
+\NewDocumentCommand{\xfig}{m}{\includegraphics[width=2.5in]{#1}}
+\NewDocumentCommand{\xrf}{m}{\autoref{#1}}
+""",
+            encoding="utf-8",
+        )
+        (root / "sections" / "results.tex").write_text(
+            r"""\section{Results}
+See \xrf{tab:r} and \xfig{bad.png}.
+\begin{table}\caption{R}\label{tab:r}\begin{tabular}{|l|r|}a & b\end{tabular}\end{table}
+""",
+            encoding="utf-8",
+        )
+        (root / "main.tex").write_text(
+            r"""\documentclass{article}
+\usepackage{venue}
+\newif\ifcamera
+\camerafalse
+\newcommand{\figdir}{figures}
+\newcommand{\loadsec}[1]{\input{sections/#1}}
+\begin{document}
+\section{Intro}
+Work shows gains.\citep{k1}
+\begin{figure}\includegraphics[width=2.5in]{\figdir/chart.pdf}\caption{Vec}\label{fig:v}\end{figure}
+\loadsec{results}
+\ifcamera
+\input{missing_ack}
+\includegraphics{draft.png}
+\fi
+\end{document}
+""",
+            encoding="utf-8",
+        )
+        proj = load_tex_project(root / "main.tex")
+        assert proj.natbib_num_style == "super", f"Missed RequirePackage super in venue.sty: {proj.natbib_num_style}"
+        assert not proj.unresolved_inputs, f"Inactive \\ifcamera branch leaked: {proj.unresolved_inputs}"
+        assert "draft.png" not in proj.expanded_raw, "Inactive \\ifcamera PNG leaked!"
+        figs = extract_tex_figures(root / "main.tex", is_two_col=False, tex_proj=proj)
+        rels = {f["rel_path"]: f["resolved_path"] for f in figs}
+        assert "figures/chart.pdf" in rels and rels["figures/chart.pdf"], f"\\figdir expansion failed: {rels}"
+        assert "bad.png" in rels, f"\\loadsec + \\NewDocumentCommand \\xfig missed: {rels}"
+
+        dummy = ParsedPaper(
+            path=str(root / "nol.pdf"), n_pages=4, page_width=612, page_height=792, is_two_col=False, body_size=10.0,
+            body_font="Times", citation_style="numbered", main_body_pages=4, main_core_end_page=4,
+            last_main_page_bottom_gap_lines=0.0, ref_start_page=4, app_start_page=None, abstract_text="Abs.",
+            abstract_lines=2, sections=[],
+            paragraphs=[Paragraph(
+                zone="main_core", section="1 Intro", page_start=1, page_end=1, col=0, n_lines=2,
+                text="We describe the protocol in ?? below.",
+                last_line_words=6, last_line_text="We describe the protocol in ?? below.",
+                is_widow_line=False, is_widow_para=False, has_leadin_bold=False, leadin_text="",
+                total_chars=37, mono_chars=0, inline_bold_chars=0, italic_chars=0,
+                inline_bold_phrases=[], mono_tokens=[], italic_phrases=[], is_list_item=False,
+            )],
+            captions=[], tables=[], figure_regions=[], n_references=40, ref_raw_text="", ref_entries=[],
+            display_eq_count=0, hyphen_broken_tails=[], orphan_headings=[], overfull_lines=[], hyphen_ladders=[],
+            mid_page_floats=[], page_figure_counts={}, page_table_counts={}, page_whitespace_frac={},
+        )
+        z = run_zlab_checks(dummy, tex_path=root / "main.tex", tex_proj=proj)
+        zf = [f["rule"] for f in z["findings"] if f["severity"] == "FAIL"]
+        assert "FG.1" in zf and "AP.4" in zf, f"Wrapped table FG.1 or 'in ??' AP.4 missed: {zf}"
+        assert "C.8" not in zf, f"super C.8 falsely fired via venue.sty: {zf}"
+        fg3_msgs = [f["message"] for f in z["findings"] if f["rule"] == "FG.3"]
+        assert all("tab:r" not in m for m in fg3_msgs), f"\\NewDocumentCommand \\xrf missed tab:r: {fg3_msgs}"
+
+
+if __name__ == "__main__":
+    test_numbers_and_citations_anti_evasion()
+    test_citations_narrative_and_laundry()
+    test_metric_dims_and_concepts_codex_regressions()
+    test_flow_transitions_and_codex_mined_features()
+    test_bigram_novelty_and_rare_verb_blacklist()
+    test_paragraph_coherence_includes_2sent_paragraphs()
+    test_multifile_tex_and_zlab_checks()
+    test_geometry_figure_type_and_cli_contract()
+    test_truncated_dot_abbrs_and_reference_lineage()
+    test_redteam_r2_anti_exploit_regressions()
+    test_redteam_r3_regressions()
+    test_redteam_r4_regressions()
+    test_redteam_r5_regressions()
+    test_redteam_r6_regressions()
+    test_redteam_r7_regressions()
+    test_redteam_r8_regressions()
+    print("ALL TESTS PASSED!")
