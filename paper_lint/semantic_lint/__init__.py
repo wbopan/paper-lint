@@ -59,7 +59,7 @@ def run(paper, scope, refs):
     from ..patterns import Prose
 
     paras = paragraphs(paper)
-    prose = Prose(paras)
+    prose = Prose(paras, paper)
     metrics, verbs = measure(paras, prose.observe)
     examples = verb_evidence(verbs)
     summaries = verb_summary(verbs)

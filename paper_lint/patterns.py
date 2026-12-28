@@ -67,10 +67,36 @@ def breakdown(groups, high):
     return ", ".join(s for _, s in sorted(parts, reverse=high)[:3])
 
 
+def page_span(paragraph):
+    start, end = paragraph.page_start, paragraph.page_end
+    return f"p.{start}" if start == end else f"pp.{start}–{end}"
+
+
+def so_location(paragraph, before):
+    """Find the printed 'so' even when the preceding comma ends a page."""
+    span = page_span(paragraph)
+    if paragraph.page_start == paragraph.page_end:
+        return span
+    if not paragraph.line_pages or len(paragraph.line_pages) != len(paragraph.line_texts):
+        return span
+    lines = [normalize(line).lower() for line in paragraph.line_texts]
+    text = " ".join(lines)
+    prefix = " ".join(before[-2:])
+    matches = list(re.finditer(r"(?<!\S)" + re.escape(prefix) + r",\s+so\b", text))
+    if len(matches) != 1:
+        return span
+    offset = matches[0].end() - 2
+    for page, line in zip(paragraph.line_pages, lines):
+        if offset < len(line):
+            return f"p.{page}"
+        offset -= len(line) + 1
+    return span
+
+
 class Prose:
     """Collect subject heads during the existing spaCy pass."""
 
-    def __init__(self, paras):
+    def __init__(self, paras, paper=None):
         self.cues = Counter()
         self.n = self.guided = 0
         self.pairs = Counter()
@@ -81,14 +107,19 @@ class Prose:
         self.grid = set()
         self.so = []
         self.sentences = 0
-        for heading, page, sentences, _ in paras:
+        source = [p for p in paper.paragraphs if p.zone == "main_core"] if paper else None
+        for i, (heading, page, sentences, _) in enumerate(paras):
             for sentence in sentences:
                 clean = URL.sub(" ", normalize(sentence)).lower()
                 self.words.extend(EN.findall(clean))
                 self.sentences += 1
                 match = re.search(r",\s+so\b", clean)
                 if match:
-                    self.so.append(f"p.{page} “{clean[max(0, match.start()-25):match.end()+28]}”")
+                    before = clean[:match.start()].split()
+                    after = clean[match.end():].split()
+                    excerpt = (" ".join(before[-5:]) + ", so " + " ".join(after[:5])).strip()
+                    location = so_location(source[i], before) if source is not None else f"p.{page}"
+                    self.so.append(f"{location} “{excerpt}”")
                 counts = self.examples.setdefault(section(heading, top=True), [0, 0, page])
                 for family in (EXPLICIT, INLINE):
                     for rx in family.values():
@@ -147,7 +178,7 @@ def structure(paper):
     if long:
         peak = max(long, key=lambda p: p.italic_chars / p.total_chars)
         out["type.italic_peak60"] = (peak.italic_chars / peak.total_chars,
-                                    f"{len(long)} long paragraphs, peak on p.{peak.page_start}")
+                                    f"{len(long)} long paragraphs, peak paragraph {page_span(peak)}")
     if body:
         first = section(body[0].section, top=True)
         intro = " ".join(normalize(p.text) for p in body if section(p.section, top=True) == first)
@@ -164,7 +195,8 @@ def structure(paper):
                     "such here above below there corresponding former latter".split())
         counts = Counter(w for w in words if w in forms)
         out["capvoice.both_reference_rate"] = (100 * sum(counts.values()) / len(words),
-                                          f"{sum(counts.values())}/{len(words)} caption tokens · "
+                                          f"{sum(counts.values())}/{len(words)} extracted caption tokens · "
+                                          f"{len(caps)} detected caption blocks · "
                                           + (frequencies(counts) or "none"))
     pages = [c.page for c in caps if c.kind == "figure"]
     if len(pages) >= 2 and paper.main_core_end_page:
@@ -365,8 +397,8 @@ DESCRIPTIONS = {
         "Parallel openings can make different kinds of contribution sound alike.",
         "Keep the parallel structure if it helps readers compare the contributions."),
     "capvoice.both_reference_rate": (
-        "Personal pronouns and pointing expressions per 100 caption tokens",
-        "Captions may name objects repeatedly or leave their relationship implicit.",
+        "Personal pronouns and pointing expressions per 100 extracted caption tokens",
+        "Captions spanning multiple PDF blocks may be truncated during extraction.",
         "Read the captions on their own and check what each label refers to."),
     "rh.spread_fig": (
         "Standard deviation of figure pages relative to main length",

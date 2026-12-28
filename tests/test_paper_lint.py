@@ -1743,6 +1743,11 @@ def test_v13_corpus_and_checks():
             patterns = DESCRIPTIONS.keys() - {"click.main_leak"}
             assert rows.keys() & DESCRIPTIONS.keys() == patterns
             assert all(not rows[k]["blocks_gate"] and rows[k]["where"] in md.read_text() for k in patterns)
+            from markdown_it import MarkdownIt
+            rendered = MarkdownIt().render(md.read_text())
+            assert "**" not in rendered
+            assert "p.3 <strong>as the user utters it, so" in rendered
+            assert "10/462 extracted caption tokens" in rows["capvoice.both_reference_rate"]["where"]
             assert "7/184" in rows["reader_cue_sent_pct"]["where"]
             assert "74/259" in rows["spacy_noun_subject_verb_pct"]["where"]
             assert "10 explicit + 2 inline" in rows["explicit_example_share"]["where"]
@@ -2128,7 +2133,19 @@ def test_v15_measurements():
         else:
             values = [10, 9, 5, 4, 100] if key in LOW else [90, 91, 95, 96, 0]
             assert [evaluate(key, v, sample)[0] for v in values] == ["PASS", "WARN", "WARN", "FAIL", "PASS"]
+    from paper_lint.patterns import so_location
+
     assert Prose([]).results() == {}
+    q = Item(zone="main_core", page_start=1, page_end=2, line_pages=[1, 2],
+             line_texts=["As the project grows,", "so the same four operations can run."])
+    sentence = " ".join(q.line_texts)
+    across = Prose([("1", 1, [sentence], sentence)], Item(paragraphs=[q]))
+    where = across.results()["comma_so_pct"][1]
+    assert where == "p.2 “as the project grows, so the same four operations can”"
+    q.line_texts = ["The project grows, so it changes.", "The project grows, so it expands."]
+    assert so_location(q, ["project", "grows"]) == "pp.1–2"
+    q.line_texts = []
+    assert so_location(q, ["project", "grows"]) == "pp.1–2"
     sentences = [
         "Note that we can see the curves in Figure 1.",
         "For example, the models predict labels such as cats, so we check them.",
@@ -2152,7 +2169,7 @@ def test_v15_measurements():
     assert missing(words, 2)[0] == sum(len(COMMON - set(words[i:i+2])) for i in range(5))/5
 
     q = Item(text="Our contributions are threefold: (1) we build, (2) we run and (3) we test.",
-             zone="main_core", page_start=1, section="1 Introduction", italic_chars=4, total_chars=80)
+             zone="main_core", page_start=1, page_end=2, section="1 Introduction", italic_chars=4, total_chars=80)
     paper = Item(paragraphs=[q], captions=[], main_core_end_page=8)
     assert structure(paper) == {"formula.all3": (1, "§1 · (1) we … (2) we … (3) we")}
     q.text = q.text.replace("(2) we", "(2) they") + " word" * 60
@@ -2160,6 +2177,8 @@ def test_v15_measurements():
     metrics = structure(paper)
     assert metrics["formula.all3"][0] == 0
     assert metrics["type.italic_peak60"][0] == .05
+    assert "pp.1–2" in metrics["type.italic_peak60"][1]
+    assert "2 detected caption blocks" in metrics["capvoice.both_reference_rate"][1]
     assert metrics["rh.spread_fig"][0] == .375
     assert metrics["capvoice.both_reference_rate"][0] == 50
     paper.captions[1].zone = "appendix"
@@ -2215,6 +2234,15 @@ def test_v15_reference():
         "panel.native_headed_count", "tbl.multiple_markbold", "click.main_leak"))
     assert sum(r["values"].get("panel.native_headed_count", 0) for r in rows if r["year"] < 2023) == 2
     assert sum(r["values"].get("click.main_leak", 0) for r in rows) == 1
+
+    # The ACL control has no named citations. Also render a real link overlap.
+    from markdown_it import MarkdownIt
+    pdf = ROOT / "data/corpus_pdfs/icml2023_cc640555fc.pdf"
+    if pdf.exists():
+        md = subprocess.check_output([sys.executable, "-m", "paper_lint.cli", str(pdf)],
+                                     cwd=ROOT, text=True, timeout=90)
+        link = next(block for block in md.split("\n\n") if "`click.main_leak`" in block)
+        assert "Table 1 p.6" in link and "**" not in MarkdownIt().render(link)
 
 
 if __name__ == "__main__":
