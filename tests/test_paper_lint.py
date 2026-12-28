@@ -1914,6 +1914,26 @@ def test_section_and_framing_rules():
         assert all(x["status"] == GOOD for x in list(framing_checks(paper, table_ref))[:2])
 
 
+def test_split_table_mentions():
+    from dataclasses import replace
+    from paper_lint.layout import first_mentions
+    from paper_lint.table_layout import measure_tables
+
+    for name, page, gap in [("acl_2022_naacl_main_10", 4, 0), ("neurips2023_5a5a2f338b", 5, 1)]:
+        pdf = ROOT / "data/corpus_pdfs" / (name + ".pdf")
+        if pdf.exists():
+            paper = parse_paper_pdf(pdf)
+            table = next(t for t in measure_tables(paper) if t["number"] == "2")
+            assert (table["first_page"], table["offset"]) == (page, gap), table
+            assert "Table 2." in table["quote"]
+            a, b = next((a, b) for a, b in zip(paper.paragraphs, paper.paragraphs[1:])
+                        if a.text.endswith("in Table") and b.text.startswith("2."))
+            key = ("table", "2")
+            assert first_mentions([replace(a, text="See Tab."), b])[key][0] == page
+            assert key not in first_mentions([a, replace(b, section="Next section")])
+            assert key not in first_mentions([a, replace(b, page_start=page + 1, page_end=page + 1)])
+
+
 def test_table_layout_density():
     import pymupdf as pm
     from paper_lint.pdf_parser import find_table_and_figure_regions
@@ -1976,6 +1996,7 @@ def test_table_layout_density():
 
 
 if __name__ == "__main__":
+    test_split_table_mentions()
     test_table_layout_density()
     test_section_and_framing_rules()
     test_v13_tail_policy()

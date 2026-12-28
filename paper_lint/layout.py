@@ -19,6 +19,7 @@ def tails(p):
 
 def first_mentions(body):
     mentions = {}
+    previous = None
     for p in body:
         chunks = [(p.page_start, p.text)]
         if p.line_texts and p.page_start != p.page_end:
@@ -27,6 +28,10 @@ def first_mentions(body):
                 for page, lines in groupby(zip(p.line_pages, p.line_texts), key=lambda pair: pair[0])
             ]
         for page, raw in chunks:
+            # PDF paragraph breaks can separate a table label from its number.
+            if previous and previous[:2] == (page, p.section) and re.match(r"\s*\d+", raw):
+                raw = previous[2] + " " + raw
+            previous = (page, p.section, raw) if re.search(r"\bTab(?:les?|s?\.)\s*$", raw, re.I) else None
             collect_mentions(mentions, page, raw)
     return mentions
 
