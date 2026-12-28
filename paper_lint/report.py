@@ -1,4 +1,4 @@
-"""Layered Markdown & strict-JSON report renderer for paper-lint (v1.1.0).
+"""Layered Markdown & strict-JSON report renderer for paper-lint (v1.2.0).
 
 Diagnostic UX design:
   - Executive Verdict & Execution Coverage Contract at top (zero silent skips or hidden missing pillars).
@@ -49,6 +49,86 @@ def _loc_badge(item: dict[str, Any]) -> str:
     if item.get("source_loc"):
         parts.append(f"`{item['source_loc']}`")
     return ", ".join(parts)
+
+
+def _cell(value):
+    return str(value).replace("|", r"\|").replace("\n", " ")
+
+
+def _measurement(x):
+    value = x.get("value")
+    ref = x.get("reference")
+    if not ref:
+        if isinstance(value, dict):
+            value = ", ".join(f"{k}={v}" for k, v in value.items())
+        return f"{value} (no empirical rank)"
+    if isinstance(value, dict):
+        return "<br>".join(
+            f"{key} {_measurement(dict(value=v, reference=ref[key], percentile=ref[key]['percentile']))}"
+            for key, v in value.items()
+        )
+    bounds = ", ".join(f"{k.upper()}={ref[k]:.4g}" for k in ("p5", "p50", "p75", "p90", "p95") if k in ref)
+    return f"{value:.5g} · P{x['percentile']:.3f} · {bounds}"
+
+
+def _diagnostic_table(rows):
+    lines = ["| Value & Percentile | Criterion | Why | Localization |", "|---|---|---|---|"]
+    for x in rows:
+        name = " + ".join(x["rules"]) if x.get("rules") else x.get("rule") or x["key"]
+        loc = x["localization"]
+        for b in x.get("boxes", []):
+            loc += f" · {' '.join(b['labels'])} {b['radius']:.3f} at {[round(z, 1) for z in b['bbox']]}"
+        for f in x.get("floats", []):
+            if f.get("reference"):
+                loc += f" · {f['id']} gap " + _measurement(
+                    dict(value=f["distance"], reference=f["reference"], percentile=f["reference"]["percentile"])
+                )
+        cells = (
+            f"`{name}` {_measurement(x)}",
+            f"**{x['tier']}** · {x['slice']} · {x['criterion']}",
+            x["why"],
+            loc,
+        )
+        lines.append("| " + " | ".join(map(_cell, cells)) + " |")
+    return lines + [""]
+
+
+def _semantic_report(data):
+    lines = ["## Optional local semantic diagnostics", ""]
+    if data.get("error"):
+        return lines + [data["error"], ""]
+    lines += _diagnostic_table(data["comparisons"])
+    if data["missing"]:
+        lines.append("Insufficient observations for " + ", ".join(data["missing"]))
+    lines.extend(
+        [
+            "### Top Surprising (subject, verb) Sentences",
+            "",
+            "Manual inspection only. No automatic replacement or authorship inference.",
+            "",
+        ]
+    )
+    for x in data["surprising"]:
+        lines.append(f"- p.{x['p']} ({x['subject']}, {x['verb']}) · {x['surp']:.3f} nats · {x['s']}")
+    lines += [
+        "",
+        "### Top 5 Non-Adjacent Near-Duplicate Sentence Pairs",
+        "",
+        "Retrieval aids only. Similar sentences can make opposite claims.",
+        "",
+    ]
+    for pair in data["retrieval_only"]["pairs"]:
+        lines.append(
+            f"- {pair['cosine']:.4f} · "
+            + " / ".join(f"p.{pair[k]['page']} {pair[k]['quote']}" for k in ("left", "right"))
+        )
+    lines += ["", "<details><summary>Shared-Head Recurring NP Index · retrieval aid only</summary>", ""]
+    for head, variants in data["retrieval_only"]["shared_heads"].items():
+        lines.append(
+            f"- **{head}** · "
+            + ", ".join(f"{v} (p.{occ[0]['page']}, sentence {occ[0]['sentence']})" for v, occ in variants.items())
+        )
+    return lines + ["", "</details>", ""]
 
 
 def render_markdown_report(result: dict[str, Any]) -> str:
@@ -114,7 +194,7 @@ def render_markdown_report(result: dict[str, Any]) -> str:
     )
     if cov.get("baseline_n"):
         lines.append(
-            f"- **Pre-2022 Baseline:** {cov['baseline_n']} papers (active slice: `{cov.get('slice', 'all')}`, n={cov.get('slice_n', '?')}; sha256 `{cov.get('baseline_sha256', '')}`)"
+            f"- **2020–2023 Baseline:** {cov['baseline_n']} papers (active slice: `{cov.get('slice', 'all')}`, n={cov.get('slice_n', '?')}; sha256 `{cov.get('baseline_sha256', '')}`)"
         )
     if meta.get("parse_warnings"):
         lines.append(f"- **Parser Warnings:** {'; '.join(meta['parse_warnings'])}")
@@ -224,6 +304,10 @@ def render_markdown_report(result: dict[str, Any]) -> str:
     # =======================================================
     lines.append("## 2. Layer 2: Localized Writing Hotspots (Concrete Edit Targets)")
     lines.append("")
+    if any(x["tier"]=="WARN" for x in result.get("layout_findings",[])):
+        lines += ["### Page, heading and figure diagnostics", ""]
+        lines += _diagnostic_table([x for x in result["layout_findings"] if x["tier"] == "WARN"])
+        lines += ["Additional descriptive measurements appear in the full diagnostic table below.", ""]
     sh_all = ev.get("sentence_hotspots", [])
     if sh_all:
         show_n = min(15, len(sh_all))
@@ -271,7 +355,7 @@ def render_markdown_report(result: dict[str, Any]) -> str:
 
     if ev.get("top_surprising_sents"):
         lines.append(
-            "### 2.6 Highest Pre-2022 Word-Bigram LM Surprisal Sentences (Zero-Blacklist Phrasing Audit)"
+            "### 2.6 Highest 2020–2023 Word-Bigram LM Surprisal Sentences (Zero-Blacklist Phrasing Audit)"
         )
         lines.append("")
         for ss in ev["top_surprising_sents"][:8]:
@@ -281,7 +365,7 @@ def render_markdown_report(result: dict[str, Any]) -> str:
 
     if ev.get("top_unseen_bigrams"):
         lines.append(
-            f"**Implicit Novel 2-Word Compound Concepts (0% in {cov.get('baseline_n', 119)} pre-2022 papers — unpack or explain on 1st use):** "
+            f"**Implicit Novel 2-Word Compound Concepts (0% in {cov.get('baseline_n', 171)} 2020–2023 papers — unpack or explain on 1st use):** "
             + ", ".join(f"`{x['phrase']}` ({x['count']}x)" for x in ev["top_unseen_bigrams"][:14])
         )
         lines.append("")
@@ -308,13 +392,13 @@ def render_markdown_report(result: dict[str, Any]) -> str:
 
     flat_notes = []
     if c_sl_std and c_sl_std["percentile"] < 10.0:
-        flat_notes.append(f"sentence-length std={c_sl_std['value']:.2f}w (P{c_sl_std['percentile']:.0f}, pre-2022 P50={c_sl_std['p50']:.1f}w)")
+        flat_notes.append(f"sentence-length std={c_sl_std['value']:.2f}w (P{c_sl_std['percentile']:.0f}, 2020–2023 P50={c_sl_std['p50']:.1f}w)")
     if c_pw_std and c_pw_std["percentile"] < 10.0:
-        flat_notes.append(f"paragraph-length std={c_pw_std['value']:.1f}w (P{c_pw_std['percentile']:.0f}, pre-2022 P50={c_pw_std['p50']:.1f}w)")
+        flat_notes.append(f"paragraph-length std={c_pw_std['value']:.1f}w (P{c_pw_std['percentile']:.0f}, 2020–2023 P50={c_pw_std['p50']:.1f}w)")
     if c_long_s and c_long_s["percentile"] < 10.0:
-        flat_notes.append(f">35w analytical sentences={c_long_s['value']:.1f}% (P{c_long_s['percentile']:.0f}, pre-2022 P50={c_long_s['p50']:.1f}%)")
+        flat_notes.append(f">35w analytical sentences={c_long_s['value']:.1f}% (P{c_long_s['percentile']:.0f}, 2020–2023 P50={c_long_s['p50']:.1f}%)")
     if c_latin and c_latin["value"] == 0.0:
-        flat_notes.append(f"standard scholarly abbrs (e.g./i.e./etc./vs.)=0.0% (pre-2022 P50={c_latin['p50']:.1f}%)")
+        flat_notes.append(f"standard scholarly abbrs (e.g./i.e./etc./vs.)=0.0% (2020–2023 P50={c_latin['p50']:.1f}%)")
     if len(flat_notes) >= 2:
         lines.append("### 2.7 Post-Lint Rhythm Flatness / Over-Sanitization Check (Advisory)")
         lines.append("")
@@ -334,21 +418,21 @@ def render_markdown_report(result: dict[str, Any]) -> str:
         lines.append("")
         if c_without and c_without["percentile"] >= 90.0 and ev.get("without_samples"):
             lines.append(
-                f"- **High `without <X>` qualifier rate ({c_without['value']:.2f}% of sents, P{c_without['percentile']:.0f}, pre-2022 P50={c_without['p50']:.2f}%):** "
+                f"- **High `without <X>` qualifier rate ({c_without['value']:.2f}% of sents, P{c_without['percentile']:.0f}, 2020–2023 P50={c_without['p50']:.2f}%):** "
                 "Check whether you are repeatedly restating the same limitation across sections:"
             )
             for item in ev["without_samples"][:6]:
                 lines.append(f"  - [{_loc_badge(item)}] Search: `\"{item['quote']}\"`")
         if c_because and c_because["percentile"] >= 90.0 and ev.get("because_open_samples"):
             lines.append(
-                f"- **High sentence-initial `Because ...` rate ({c_because['value']:.2f}% of sents, P{c_because['percentile']:.0f}, pre-2022 P50={c_because['p50']:.2f}%):** "
+                f"- **High sentence-initial `Because ...` rate ({c_because['value']:.2f}% of sents, P{c_because['percentile']:.0f}, 2020–2023 P50={c_because['p50']:.2f}%):** "
                 "Verify each causal claim strictly follows from its premise rather than overstating inferences:"
             )
             for item in ev["because_open_samples"][:6]:
                 lines.append(f"  - [{_loc_badge(item)}] Search: `\"{item['quote']}\"`")
         if c_sp_frac and c_sp_frac["percentile"] >= 90.0 and ev.get("spelled_frac_sample"):
             lines.append(
-                f"- **Spelled-out fractions/ratios ({c_sp_frac['value']:.2f}/1000w, P{c_sp_frac['percentile']:.0f}, pre-2022 P50={c_sp_frac['p50']:.2f}):** "
+                f"- **Spelled-out fractions/ratios ({c_sp_frac['value']:.2f}/1000w, P{c_sp_frac['percentile']:.0f}, 2020–2023 P50={c_sp_frac['p50']:.2f}):** "
                 + ", ".join(f"`{w}` ({c}x)" for w, c in ev["spelled_frac_sample"][:10])
                 + " — use plain percentages/numbers or qualitative trends rather than awkward verbal fractions to dodge digit counts."
             )
@@ -366,7 +450,7 @@ def render_markdown_report(result: dict[str, Any]) -> str:
                 )
         if ev.get("table_long_row_parens"):
             p90 = cmp_by_key.get("table_row_paren_max_words", {}).get("p90")
-            baseline = f", pre-2022 P90={p90:g}w" if p90 is not None else ""
+            baseline = f", 2020–2023 P90={p90:g}w" if p90 is not None else ""
             lines.append(f"- **Long parenthetical caveats inside table row labels / group headers (>=4 words{baseline})** *(move methodological caveats to caption or prose; short ablations like `(+skills)` are fine)*:")
             for lp in ev["table_long_row_parens"][:8]:
                 lines.append(f"  - **{lp['table']} (p.{lp['page']}, {lp['paren_words']}w in parens):** `\"{lp['quote']}\"`")
@@ -377,16 +461,16 @@ def render_markdown_report(result: dict[str, Any]) -> str:
     # =======================================================
     if ofam.get("families"):
         n_fam_tot = ofam.get("n_families_total", len(ofam["families"]))
-        lines.append(f"## 3. Layer 3: {n_fam_tot}-Family Pre-2022 Distributional Fidelity (`{ts.get('slice','all')}`, n={cov.get('slice_n',0)})")
+        lines.append(f"## 3. Layer 3: {n_fam_tot}-Family 2020–2023 Distributional Fidelity (`{ts.get('slice','all')}`, n={cov.get('slice_n',0)})")
         lines.append("")
         gcal = ts.get("ref_meta", {}).get("orthogonal_gate_calibration", {})
         pr2 = gcal.get("pass_rate_le2_families_fail_pct", 85.0)
         pr3 = gcal.get("pass_rate_le3_families_fail_pct", 94.0)
-        bn = cov.get("baseline_n", gcal.get("n_papers", 119))
+        bn = cov.get("baseline_n", gcal.get("n_papers", 171))
         lines.append(
-            f"> Pre-2022 distributional fidelity. "
-            f"**EXTREME** (`<=P2`/`>=P98` or outside pre-2022 `[min, max]`), **FAIL** (`<P5`/`>P95`, or `>P90` when `P10=0`), **WARN** (`P5-P10`/`P90-P95`, or `>P75` through `P90` when `P10=0`). "
-            f"Pass gate allows <=2 failing families (strict LOO on {bn} pre-ChatGPT Orals: {pr2:.1f}% pass <=2, {pr3:.1f}% pass <=3)."
+            f"> 2020–2023 distributional fidelity. "
+            f"**EXTREME** (`<=P2`/`>=P98` or outside 2020–2023 `[min, max]`), **FAIL** (`<P5`/`>P95`, or `>P90` when `P10=0`), **WARN** (`P5-P10`/`P90-P95`, or `>P75` through `P90` when `P10=0`). "
+            f"Pass gate allows <=2 failing families (strict LOO on {bn} reference papers: {pr2:.1f}% pass <=2, {pr3:.1f}% pass <=3)."
         )
         lines.append("")
         def boundaries(item, warning=False):
@@ -399,19 +483,19 @@ def render_markdown_report(result: dict[str, Any]) -> str:
 
         extremes = ofam.get("extreme_outliers", [])
         if extremes:
-            lines.append(f"### 3.1 Extreme Pre-2022 Tail Outliers ({len(extremes)} metric(s) at `<=P2` or `>=P98` / outside pre-2022 range)")
+            lines.append(f"### 3.1 Extreme 2020–2023 Tail Outliers ({len(extremes)} metric(s) at `<=P2` or `>=P98` / outside 2020–2023 range)")
             lines.append("")
             for ex in extremes[:15]:
                 tag = "EXTREME-LOW" if ex["side"] == "LOW" else "EXTREME-HIGH"
                 lines.append(
                     f"- **`{tag}` (P{ex['percentile']:.0f})** {ex['label']}: **{ex['value']}** "
-                    f"(pre-2022 min={ex['min']}, {boundaries(ex)}, max={ex['max']})"
+                    f"(2020–2023 min={ex['min']}, {boundaries(ex)}, max={ex['max']})"
                 )
             lines.append("")
 
         lines.append(f"### 3.2 {n_fam_tot}-Family Orthogonal Scorecard")
         lines.append("")
-        lines.append("| # | Orthogonal Family | Status | FAIL | WARN | Key Outlier(s) vs Pre-2022 P50 |")
+        lines.append("| # | Orthogonal Family | Status | FAIL | WARN | Key Outlier(s) vs 2020–2023 P50 |")
         lines.append("|---:|---|---|---:|---:|---|")
         for idx, fm in enumerate(ofam["families"], start=1):
             if fm["status"] == "NA" or fm["n_present"] == 0:
@@ -432,17 +516,17 @@ def render_markdown_report(result: dict[str, Any]) -> str:
                     ext_b = " [EXTREME]" if x.get("is_extreme") else ""
                     lines.append(
                         f"  - `[FAIL {x['side']}{ext_b}]` {x['label']}: **{x['value']}** "
-                        f"(pre-2022 {boundaries(x)}; P{x['percentile']:.0f})"
+                        f"(2020–2023 {boundaries(x)}; P{x['percentile']:.0f})"
                     )
                 for x in fm.get("warning", []):
                     lines.append(
                         f"  - `[WARN {x['side']}]` {x['label']}: **{x['value']}** "
-                        f"(pre-2022 {boundaries(x, warning=True)}; P{x['percentile']:.0f})"
+                        f"(2020–2023 {boundaries(x, warning=True)}; P{x['percentile']:.0f})"
                     )
         lines.append("")
 
         if ts.get("comparisons"):
-            lines.append(f"<details><summary>Full Pre-2022 Metric Comparison Table ({len(ts['comparisons'])} Metrics)</summary>")
+            lines.append(f"<details><summary>Full 2020–2023 Metric Comparison Table ({len(ts['comparisons'])} Metrics)</summary>")
             lines.append("")
             lines.append("| Group | Metric | Paper | P5 | P10 | P50 | P75 | P90 | P95 | Ref n | Midrank | Side | Status |")
             lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|")
@@ -478,6 +562,11 @@ def render_markdown_report(result: dict[str, Any]) -> str:
                 )
         lines.append("")
 
+    if result.get("diagnostics"):
+        lines += ["<details><summary>All diagnostics with reader rationale and evidence</summary>", ""]
+        lines += _diagnostic_table(result["diagnostics"]) + ["</details>", ""]
+    if result.get("semantic"):
+        lines += _semantic_report(result["semantic"])
     return _clean_text("\n".join(lines))
 
 

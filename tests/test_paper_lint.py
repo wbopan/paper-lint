@@ -1054,7 +1054,7 @@ def test_r9_reference_and_missing_data():
             subprocess.run([sys.executable, "-m", "paper_lint.cli", str(table_pdf), "--out", str(report)],
                            cwd=ROOT, check=True, timeout=45)
             p90 = stats["all"]["table_row_paren_max_words"]["p90"]
-            assert f"pre-2022 P90={p90:g}w" in report.read_text()
+            assert f"2020–2023 P90={p90:g}w" in report.read_text()
 
     pdf = ROOT / "data/corpus_pdfs/acl_2020_emnlp_main_326.pdf"
     if pdf.exists():
@@ -1124,7 +1124,7 @@ def test_r10_rendered_contrast():
 
     ref = pd.read_csv(DEFAULT_REF_CSV)
     with tempfile.TemporaryDirectory() as td:
-        for case in ("covered", "translucent", "tight", "wide"):
+        for case in ("covered", "translucent", "tight", "wide", "partial"):
             path = Path(td) / f"{case}.pdf"
             with pm.open() as doc:
                 page = doc.new_page(width=300, height=150)
@@ -1140,6 +1140,8 @@ def test_r10_rendered_contrast():
                                    fill=(0, 0, 0), color=None)
                 page.insert_text((30, 50), label, color=(1, 1, 1) if badge else (0, 0, 0),
                                  fill_opacity=.02 if case == "translucent" else 1)
+                if case == "partial":
+                    page.draw_rect((38, 20, 280, 70), fill=(1, 1, 1), color=None)
                 if case == "covered":
                     page.draw_rect((10, 20, 280, 70), fill=(1, 1, 1), color=None)
                 doc.save(path)
@@ -1147,6 +1149,8 @@ def test_r10_rendered_contrast():
             flags = {f["rule"]: f["severity"] for f in result["zlab_fig_flags"]}
             assert (result["text_chars"] >= 20) == badge, (case, result["text_chars"])
             assert (flags.get("FG.raster_wrapped") == "FAIL") == (not badge), (case, flags)
+            if case == "partial":
+                assert 1 <= result["text_chars"] <= 2, result
             if badge:
                 assert "FG.contrast" not in flags, case
 
@@ -1184,6 +1188,26 @@ def test_r10_read_only_compare_and_incomplete_baseline():
         assert result.returncode != 0 and "0 valid papers" in result.stderr, result.stderr
         assert all((data / name).read_bytes() == raw for name, raw in before.items())
 
+        import gzip
+        for corruption in ("missing_metric", "missing_p10", "stale", "short_lm"):
+            stats = json.loads(before["ref_stats.json"])
+            lm = before["ref_word_lm.txt.gz"]
+            if corruption == "missing_metric":
+                stats["all"] = {"abstract_words": stats["all"]["abstract_words"]}
+            elif corruption == "missing_p10":
+                del stats["all"]["abstract_words"]["p10"]
+            elif corruption == "stale":
+                stats["all"]["abstract_words"]["p50"] += 0.1
+            else:
+                lm = gzip.compress(b"\n".join(gzip.decompress(lm).splitlines()[:5]))
+            (data / "ref_stats.json").write_text(json.dumps(stats))
+            (data / "ref_word_lm.txt.gz").write_bytes(lm)
+            for args in [(script, "--compare", "draft=sample.pdf"),
+                         ("-m", "paper_lint.cli", "sample.pdf", "--strict", "--json", "out.json")]:
+                result = run(*args)
+                assert result.returncode == 2 and "Traceback" not in result.stderr, (corruption, result)
+            assert json.loads((root / "out.json").read_text())["verdict"]["status"] == "INCOMPLETE"
+        (data / "ref_word_lm.txt.gz").write_bytes(before["ref_word_lm.txt.gz"])
         for n, dist, message in [(1, None, "Invalid writing baseline"),
                                  (119, {}, "Invalid writing baseline"),
                                  (119, {"unknown": {}}, "No comparable writing metrics")]:
@@ -1198,7 +1222,215 @@ def test_r10_read_only_compare_and_incomplete_baseline():
             assert message in report["text_stats"]["error"], report["text_stats"]["error"]
 
 
+def test_v12_layout_and_figure_diagnostics():
+    from paper_lint.layout import layout_findings, tails
+    from paper_lint.pdf_parser import CaptionItem, FigureRegion
+    import pymupdf as pm
+    from types import SimpleNamespace
+
+    refs = json.loads((ROOT / "paper_lint/data/ref_stats.json").read_text())["layout"]
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "figures.pdf"
+        with pm.open() as doc:
+            page = doc.new_page(width=600, height=760)
+            page.draw_rect(
+                (60, 70, 155, 98), color=(0, 0, 1), fill=(0.82, 0.88, 0.94), radius=0.35
+            )
+            page.insert_text((75, 87), "Encoder")
+            page.draw_rect((180, 70, 255, 98), fill=(0.85, 0.88, 0.95))
+            page.insert_text((200, 87), "Output")
+            page.draw_rect((55, 220, 530, 235), fill=(0.2, 0.1, 0.8))
+            doc.save(path)
+        body = SimpleNamespace(
+            text="Fig-\nure 1 shows the flow.",
+            line_texts=[],
+            zone="main_core",
+            section="1.1 Examples",
+            page_start=3,
+            page_end=4,
+            n_lines=4,
+            line_pages=[3, 3, 3, 4],
+            has_leadin_bold=True,
+            leadin_text="Procedure",
+            last_line_text="et al., 2022).",
+        )
+        for tail in ("[12, 13].", "(Smith et al., 2021).", "et al., 2022)."):
+            body.last_line_text = tail
+            assert tails(body) == (True, 1)
+        caps = [
+            CaptionItem(
+                "figure",
+                str(i),
+                "main_core",
+                1,
+                "Overview of the architecture.",
+                (40, 120, 520, 130),
+            )
+            for i in range(1, 5)
+        ]
+        figs = [
+            FigureRegion(1, "main_core", "1", 7, 0, [], (40, 55, 540, 110)),
+            FigureRegion(1, "main_core", "2", 200, 91, [], (40, 180, 540, 250)),
+        ]
+        paper = SimpleNamespace(
+            path=str(path),
+            page_width=600,
+            page_height=760,
+            is_two_col=True,
+            captions=caps,
+            paragraphs=[body],
+            figure_regions=figs,
+            tables=[],
+            sections=[dict(title="1.1 Examples", page=3, zone="main_core")],
+        )
+        rows = layout_findings(paper, 1000, refs, {"figure", "zlab"})
+        assert all(
+            x["tier"] in ("INFO", "WARN") and x["why"] and x["localization"]
+            for x in rows
+        )
+        assert [x["rules"] for x in rows if "rules" in x] == [
+            ["LY.dangling_cite", "LY.page_widow"]
+        ]
+        by_rule = {x["rule"]: x for x in rows}
+        assert by_rule["LY.float_rhythm"]["floats"][0]["distance"] == 2
+        assert by_rule["LY.float_rhythm"]["tier"] == "WARN"
+        assert by_rule["LY.heading_density"]["leadins"] == ["Procedure"]
+        assert by_rule["LY.heading_density"]["shortest"][0]["number"] == "1.1"
+        assert by_rule["FG.text_overload"]["localization"].startswith("Figure 2")
+        assert by_rule["FG.text_overload"]["tier"] == "WARN"
+        assert by_rule["FG.pill_radius"]["boxes"][0]["radius"] > 0
+        assert by_rule["FG.pill_radius"]["tier"] == "INFO"
+        profiles = {x["slice"]: x for x in rows if x["rule"] == "FG.color_profile"}
+        diagram = profiles["Oral diagram"]["value"]
+        assert diagram["tint"] > diagram["tint_max"] > 0
+        assert profiles["Oral plot"]["value"]["lab40_area"] > 0
+        assert "tint" not in profiles["Oral plot"]["value"]
+        body.page_end = body.page_start
+        body.last_line_text = "A complete sentence."
+        assert (
+            next(
+                x
+                for x in layout_findings(paper, 1000, refs, {"zlab"})
+                if x["rule"] == "LY.float_rhythm"
+            )["tier"]
+            == "WARN"
+        )
+        paper.is_two_col = False
+        body.page_end = 4
+        body.line_pages = [3, 3, 4, 4]
+        rows = layout_findings(paper, 1000, refs, {"zlab"})
+        assert all(x["tier"] == "INFO" and x["rule"] != "LY.float_rhythm" for x in rows)
+        assert any(x["value"] == {"two_lines": 1} for x in rows)
+
+
+def test_v12_parser_and_cli():
+    import pymupdf as pm
+    from paper_lint.pdf_parser import find_table_and_figure_regions
+
+    assert analyze_citations_in_text(
+        "Prior work (1; 2) and extensions (10) (11).", "numbered"
+    )[1:3] == (4, 3)
+    assert analyze_citations_in_text("Eq. (1), Figure (2).", "numbered")[1] == 0
+    with pm.open() as doc:
+        for kind in ("Figure", "Table"):
+            page = doc.new_page()
+            page.insert_text(
+                (70, 110),
+                kind + " 1 contrasts the two groups.",
+                fontname="hebo",
+                fontsize=10,
+            )
+            assert not find_table_and_figure_regions(page, 10, False)[1]
+        page = doc.new_page()
+        page.insert_text((70, 110), "Figure 1: Hidden label", fontname="hebo")
+        page.draw_rect((68, 95, 220, 115), fill=(1, 1, 1), color=None)
+        assert not find_table_and_figure_regions(page, 11, False)[1]
+    cmd = [sys.executable, "-m", "paper_lint.cli"]
+    assert (
+        subprocess.check_output(
+            cmd + ["--version"], cwd=ROOT, text=True, timeout=30
+        ).strip()
+        == "paper-lint 1.2.0"
+    )
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "sample.pdf"
+        with pm.open() as doc:
+            page = doc.new_page()
+            doc.save(path)
+        zero = subprocess.run(
+            [
+                sys.executable,
+                "scripts/build_ref_stats.py",
+                "--compare",
+                f"blank={path}",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+        assert zero.returncode == 2 and "INCOMPLETE" in zero.stderr, zero
+        with pm.open() as doc:
+            page = doc.new_page()
+            page.insert_text((70, 85), "1 Introduction", fontsize=14)
+            import re
+            import textwrap
+
+            prose = " ".join(re.findall(r"[A-Za-z]+", (ROOT / "README.md").read_text())[:390])
+            page.insert_text((70, 110), textwrap.fill(prose, width=85), fontsize=10)
+            doc.save(path)
+        # Make the optional module unavailable even in a developer's full environment.
+        (Path(td) / "spacy.py").write_text(
+            'raise ImportError("optional dependency unavailable")'
+        )
+        import os
+
+        env = dict(os.environ, PYTHONPATH=str(td))
+        result = subprocess.run(
+            cmd
+            + [
+                str(path),
+                "--semantic",
+                "--out",
+                str(path.with_suffix(".md")),
+                "--json",
+                str(path.with_suffix(".json")),
+            ],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+        assert (
+            result.returncode == 0
+            and "pip install 'paper-lint[semantic]'" in result.stderr
+        ), result
+        data = json.loads(path.with_suffix(".json").read_text())
+        assert data["semantic"]["status"] == "UNAVAILABLE"
+        assert data["diagnostics"] and all(
+            {
+                "value",
+                "percentile",
+                "reference",
+                "slice",
+                "tier",
+                "why",
+                "criterion",
+                "localization",
+            }
+            <= r.keys()
+            for r in data["diagnostics"]
+        )
+        assert (
+            "| Value & Percentile | Criterion | Why | Localization |"
+            in path.with_suffix(".md").read_text()
+        )
+
+
 if __name__ == "__main__":
+    test_v12_layout_and_figure_diagnostics()
+    test_v12_parser_and_cli()
     test_numbers_and_citations_anti_evasion()
     test_citations_narrative_and_laundry()
     test_metric_dims_and_concepts_codex_regressions()

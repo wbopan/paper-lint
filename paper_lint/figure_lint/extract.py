@@ -162,7 +162,7 @@ def vector_features(page: pymupdf.Page, clip: pymupdf.Rect, scale: float) -> dic
     except Exception:
         pass
 
-    td = page.get_text("dict", clip=clip)
+    td = page.get_text("rawdict", clip=clip)
     sizes: list[float] = []
     fams: collections.Counter[str] = collections.Counter()
     bold = 0
@@ -188,7 +188,7 @@ def vector_features(page: pymupdf.Page, clip: pymupdf.Rect, scale: float) -> dic
             lw = 0
             line_txt_parts = []
             for s in l["spans"]:
-                t = s["text"].strip()
+                t = "".join(ch["c"] for ch in s["chars"]).strip()
                 if not t:
                     continue
                 sr = pymupdf.Rect(s["bbox"])
@@ -207,6 +207,7 @@ def vector_features(page: pymupdf.Page, clip: pymupdf.Rect, scale: float) -> dic
                 contrast_spans.append({
                     "text": t,
                     "bbox": tuple(sr),
+                    "glyphs": [(c["c"], c["bbox"]) for c in s["chars"] if c["c"].strip()],
                 })
                 sizes += [s["size"] * scale] * n
                 fams[font_family(s["font"])] += n
@@ -257,7 +258,7 @@ def vector_features(page: pymupdf.Page, clip: pymupdf.Rect, scale: float) -> dic
 
     f["words"] = words
     f["words_per_in2"] = words / phys_in2
-    f["text_chars"] = nch
+    f["text_chars"] = sum(len(s["glyphs"]) for s in contrast_spans)
     f["n_invisible_chars"] = n_invisible_chars
     f["n_numbers_total"] = len(fig_all_nums)
     f["numbers_per_in2"] = round(len(fig_all_nums) / phys_in2, 2)
@@ -312,7 +313,7 @@ def check_rendered_text_contrast(
         x0, y0 = max(0, round(rect.x0 * zoom)), max(0, round(rect.y0 * zoom))
         x1, y1 = min(width, round(rect.x1 * zoom)), min(height, round(rect.y1 * zoom))
         if x1 <= x0 or y1 <= y0:
-            low_chars += len(sp["text"])
+            low_chars += sum(not c.isspace() for c in sp["text"])
             continue
         actual = im[y0:y1, x0:x1].reshape(-1, 3)
         under = background[y0:y1, x0:x1].reshape(-1, 3)
@@ -332,8 +333,25 @@ def check_rendered_text_contrast(
             # any visible glyphs, even when the PDF declares black text.
             ratio = 1.0
             fg = bg = under[len(under) // 2]
+        hidden = sum(not c.isspace() for c in sp["text"]) if ratio < min_ratio else 0
+        if not hidden and sp.get("glyphs"):
+            # Restrict the test to each glyph's advance. Whitespace cannot
+            # contribute to the minimum number of visible characters.
+            hidden = 0
+            for _, box in sp["glyphs"]:
+                g = pymupdf.Rect(box) * page.rotation_matrix
+                left, right = max(x0, round(g.x0 * zoom)), min(x1, round(g.x1 * zoom))
+                top, bottom = max(y0, round(g.y0 * zoom)), min(y1, round(g.y1 * zoom))
+                a, b = im[top:bottom, left:right], background[top:bottom, left:right]
+                changed = np.any(a != b, axis=-1)
+                if not changed.any():
+                    hidden += 1
+                    continue
+                l1, l2 = _srgb_rel_lum(a[changed]), _srgb_rel_lum(b[changed])
+                if not np.any(np.maximum(l1, l2) >= min_ratio * np.minimum(l1, l2)):
+                    hidden += 1
+        low_chars += hidden
         if ratio < min_ratio:
-            low_chars += len(sp["text"])
             flagged.append({
                 "text": sp["text"],
                 "pos_pt": (round(rect.x0, 1), round(rect.y0, 1)),

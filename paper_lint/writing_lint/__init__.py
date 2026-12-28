@@ -1,4 +1,4 @@
-"""Pillar 2: Pre-2022 Oral/Spotlight writing statistics & distributional fidelity engine."""
+"""Pillar 2: 2020–2023 Oral/Spotlight writing statistics & distributional fidelity engine."""
 from .stats import (
     CODE_IDENT_RE,
     DEFENSIVE_HEDGE_RE,

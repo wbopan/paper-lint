@@ -153,6 +153,7 @@ class Paragraph:
     broken_tail_quote: str = ""
     end_col: int = 0
     line_pages: list[int] = dataclasses.field(default_factory=list)
+    line_texts: list[str] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass
@@ -686,6 +687,7 @@ def find_table_and_figure_regions(
                 s_bold = bool((s.get("flags", 0) & 16) or ("bold" in s.get("font", "").lower()) or ("bx" in s.get("font", "").lower()) or ("medi" in s.get("font", "").lower()))
                 if not got_first:
                     first_span_bold = s_bold
+                    label_rect = pymupdf.Rect(s["bbox"])
                     got_first = True
                 if s_bold:
                     bold_ch += n_ch
@@ -699,23 +701,30 @@ def find_table_and_figure_regions(
             "first_line": lines_txt[0].strip(),
             "size": dom_sz,
             "bold": bold_ch >= 0.7 * max(1, tot_ch),
-            "first_span_bold": first_span_bold,
+            "first_span_bold": first_span_bold, "label_rect": label_rect,
             "n_lines": len(lines_txt),
         })
 
     graphics = None
 
-    def has_figure_layout(block):
+    def has_float_layout(block, kind):
         # Smaller captions have distinct typography. For body-sized labels,
         # require an adjacent graphic or a stack of labels beside the caption.
         nonlocal graphics
         if block["size"] <= body_sz - 0.5:
             return True
         if graphics is None:
-            graphics = [pymupdf.Rect(box) for kind, box in page.get_bboxlog()
-                        if kind in ("fill-image", "fill-path", "stroke-path", "fill-shade")]
+            graphics = [pymupdf.Rect(box) for op, box in page.get_bboxlog()
+                        if op in ("fill-image", "fill-shade")]
+            for path in page.get_cdrawings():
+                if any(c and min(c) < 0.97 for c in (path.get("color"), path.get("fill"))):
+                    graphics.append(pymupdf.Rect(path["rect"]))
         rect = block["rect"]
         for graphic in graphics:
+            if (kind == "table" and graphic.width >= 0.6 * rect.width
+                    and graphic.x1 > rect.x0 and graphic.x0 < rect.x1
+                    and -body_sz <= graphic.y0 - rect.y1 <= 3 * body_sz):
+                return True
             if (graphic.width > W * 0.9 and graphic.height > H * 0.9) or graphic.height < body_sz:
                 continue
             if (graphic.x1 > rect.x0 and graphic.x0 < rect.x1
@@ -740,12 +749,19 @@ def find_table_and_figure_regions(
         m = CAPTION_START_RE.match(bi["text"])
         if not m:
             continue
+        # A later opaque rectangle can cover an otherwise valid black prefix.
+        label = bi["label_rect"]
+        clip = pymupdf.Rect(label.x0, label.y0, min(label.x1, label.x0 + 3 * body_sz), label.y1)
+        pixels = page.get_pixmap(clip=clip, colorspace=pymupdf.csGRAY)
+        if min(pixels.samples, default=255) >= 245:
+            invisible.append(label)
+            continue
         raw_start = bi["text"][:40]
         has_sep = bool(re.match(r"^(Figure|Fig\.|Table|Tab\.|Algorithm|Listing)\s*[A-Z]?\d+[a-z]?\s*[:.\-—–]", raw_start, re.I))
         after_raw = bi["text"][m.end():].strip()
         after = after_raw.lower()
         # Reject inline prose sentences like "Figure 1 shows that..." or "Table 4 reports..."
-        if re.match(r"^(shows|presents|summarizes|reports|compares|lists|illustrates|depicts|displays|demonstrates|gives|provides|contains|highlights|plots)\b", after):
+        if re.match(r"^(contrasts|shows|presents|summarizes|reports|compares|lists|illustrates|depicts|displays|demonstrates|gives|provides|contains|highlights|plots)\b", after):
             continue
         if not has_sep:
             # Allow modern colon-less captions ("Figure 1 A decision fork...", "Algorithm 1 A single round...")
@@ -760,7 +776,7 @@ def find_table_and_figure_regions(
             else ("table" if kind_raw.startswith("tab")
                   else ("listing" if kind_raw.startswith("list") else "algorithm"))
         )
-        if kind == "figure" and not has_sep and not has_figure_layout(bi):
+        if kind in ("figure", "table") and not has_sep and not has_float_layout(bi, kind):
             continue
         num = m.group(2)
         cap = CaptionItem(
@@ -1695,7 +1711,10 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
     main_txt = " ".join(p.text for p in paragraphs if p.zone == "main_core")
     ay_hits = len(re.findall(r"[\(\[][A-Z][A-Za-z\-]+(?:\s+et\s+al\.|\s+(?:and|&)\s+[A-Z][A-Za-z\-]+)?,\s*(?:19|20)\d\d", main_txt))
     num_hits = len(re.findall(r"(?<!\w)\[\d{1,3}(?:\s*[-–,]\s*\d{1,3})*\]", main_txt))
-    if num_hits > ay_hits * 2 and num_hits >= 10:
+    grouped_round = re.findall(r"\(\s*\d{1,3}\s*(?:;\s*|\)\s*\(\s*)\d{1,3}\s*[;)]", main_txt)
+    if len(grouped_round) >= 2 and not ay_hits and n_refs >= 5:
+        cite_style = "numbered"
+    elif num_hits > ay_hits * 2 and num_hits >= 10:
         cite_style = "numbered"
     elif ay_hits >= 5:
         cite_style = "author_year"
@@ -1730,7 +1749,7 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
     )
     if main_words_chk < 250:
         parse_integrity_errors.append(
-            f"Main body prose recall failed or draft is an incomplete stub ({main_words_chk} words extracted across {n_pages} pages; pre-ChatGPT minimum is >1,400w)."
+            f"Main body prose recall failed or draft is an incomplete stub ({main_words_chk} words extracted across {n_pages} pages)."
         )
     if dropped_small_prose_words >= 80:
         warnings.append(f"Dropped {dropped_small_prose_words} tiny-font (<{body_sz - 3.0:.1f}pt) prose words in main body (possible \\tiny / shrunk text).")
@@ -2107,5 +2126,6 @@ def _group_lines_into_paragraphs(
             broken_tail_quote=broken_tail_q,
             end_col=lns[-1].col,
             line_pages=[l.page for l in lns],
+            line_texts=[l.text for l in lns],
         ))
     return out

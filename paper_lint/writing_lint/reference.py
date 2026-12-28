@@ -1,12 +1,12 @@
-"""Pre-2022 pure two-sided distributional fidelity, LOO lexical/bigram stats, and 8-family orthogonal scorecard.
+"""2020–2023 pure two-sided distributional fidelity, LOO lexical/bigram stats, and 8-family orthogonal scorecard.
 
 Zero hardcoded open-class AI wordlists and zero subjective directional stereotypes:
-  - Interior distributions (pre-2022 P10 > 0) are scored purely symmetrically on BOTH tails:
-      EXTREME: <= P2 or >= P98 (or outside pre-2022 [min, max]) — top spotlight
+  - Interior distributions (2020–2023 P10 > 0) are scored purely symmetrically on BOTH tails:
+      EXTREME: <= P2 or >= P98 (or outside 2020–2023 [min, max]) — top spotlight
       FAIL:    < P5 or > P95 (5% low + 5% high = 10% tail)      — counts toward family gate
       WARN:    P5..P10 or P90..P95                              — explicitly surfaced for polishing
-  - Zero-inflated boundary distributions (pre-2022 P10 == 0, where 0 is the normal mode):
-      EXTREME: >= P98 (or > pre-2022 max)
+  - Zero-inflated boundary distributions (2020–2023 P10 == 0, where 0 is the normal mode):
+      EXTREME: >= P98 (or > 2020–2023 max)
       FAIL:    > P90 (10% upper tail)
       WARN:    > P75 (and > 0)
 """
@@ -22,6 +22,7 @@ from typing import Any
 
 import numpy as np
 
+from ..diagnostics import writing_reason
 from .stats import METRIC_SPECS
 from .word_lm import load_word_lm, score_word_lm
 
@@ -31,7 +32,7 @@ ORTHOGONAL_FAMILIES: list[dict[str, Any]] = [
         "id": "breathing_room",
         "name": "Natural Language Breathing Room",
         "metrics": ["func_word_alpha_pct", "para_func_word_p10", "sec_func_word_min", "aux_modal_alpha_pct", "mean_alpha_word_len"],
-        "fix_hint": "Match pre-2022 prose connective skeleton (articles, auxiliaries, prepositions, word length) across every section instead of telegraphic noun stacks or padded fluff.",
+        "fix_hint": "Match 2020–2023 prose connective skeleton (articles, auxiliaries, prepositions, word length) across every section instead of telegraphic noun stacks or padded fluff.",
     },
     {
         "id": "number_load",
@@ -43,7 +44,7 @@ ORTHOGONAL_FAMILIES: list[dict[str, Any]] = [
         "id": "concept_friction",
         "name": "Concept Load, Parentheticals & Code Primitives",
         "metrics": ["sent_concepts_mean", "unseen_bigram_per_1000w", "paren_char_share_pct", "mono_char_pct", "hyphen_compound_per_1000w", "tfidf_core_hapax_pct"],
-        "fix_hint": "Keep concept load, novel 2-word compounds, parentheticals, and naming consistency within the pre-2022 distribution; keep code identifiers out of main prose.",
+        "fix_hint": "Keep concept load, novel 2-word compounds, parentheticals, and naming consistency within the 2020–2023 distribution; keep code identifiers out of main prose.",
     },
     {
         "id": "figure_table_restraint",
@@ -59,9 +60,9 @@ ORTHOGONAL_FAMILIES: list[dict[str, Any]] = [
     },
     {
         "id": "lexical_lm",
-        "name": "Pre-2022 Language Model & Compressibility",
+        "name": "2020–2023 Language Model & Compressibility",
         "metrics": ["word_lm_h2", "word_lm_sent_sd", "prose_zlib_2k", "mattr_100", "triadic_list_per_1000w"],
-        "fix_hint": "Prefer plain, natural scientific wording and consistent term reuse aligned with pre-2022 papers (check the high-surprisal sentences in Layer 2) instead of novel figurative phrasing or nonstop 'X, Y, and Z' triads.",
+        "fix_hint": "Prefer plain, natural scientific wording and consistent term reuse aligned with 2020–2023 papers (check the high-surprisal sentences in Layer 2) instead of novel figurative phrasing or nonstop 'X, Y, and Z' triads.",
     },
     {
         "id": "syntactic_cadence",
@@ -71,7 +72,7 @@ ORTHOGONAL_FAMILIES: list[dict[str, Any]] = [
             "comma_pivot_pct", "spatial_prep_pct", "pronoun_opener_pct", "copula_sent_pct",
             "indef_article_share_pct", "coord_sent_pct", "nodet_sent_pct", "end_appendix_pct",
         ],
-        "fix_hint": "Align closed-class grammar with pre-2022 papers: refer back to established objects ('the/this/it'), avoid repetitive 'Because...' openers and 'without ...' qualifiers, keep natural scholarly markers ('e.g./i.e./several'), and vary clause connectives.",
+        "fix_hint": "Align closed-class grammar with 2020–2023 papers: refer back to established objects ('the/this/it'), avoid repetitive 'Because...' openers and 'without ...' qualifiers, keep natural scholarly markers ('e.g./i.e./several'), and vary clause connectives.",
     },
     {
         "id": "citation_lineage",
@@ -88,7 +89,7 @@ def compute_corpus_lexical_rarity(
     ref_vocab: dict[str, Any],
     is_in_ref_corpus: bool = False,
 ) -> dict[str, Any]:
-    """Compute pure empirical out-of-genre vocabulary surprisal against pre-2022 Oral/Spotlight DF table."""
+    """Compute pure empirical out-of-genre vocabulary surprisal against 2020–2023 Oral/Spotlight DF table."""
     n_docs = max(1, ref_vocab.get("n_docs", 1) - (1 if is_in_ref_corpus else 0))
     df_map: dict[str, int] = ref_vocab.get("df", {})
 
@@ -120,9 +121,9 @@ def compute_bigram_novelty(
     ref_bigrams: dict[str, Any],
     is_in_ref_corpus: bool = False,
 ) -> dict[str, Any]:
-    """Measure implicit novel 2-word compound concepts (DF==0 in pre-2022 corpus, e.g. 'staged attack').
+    """Measure implicit novel 2-word compound concepts (DF==0 in 2020–2023 corpus, e.g. 'staged attack').
 
-    Uses strict leave-one-out subtraction when scoring papers inside the pre-2022 corpus.
+    Uses strict leave-one-out subtraction when scoring papers inside the 2020–2023 corpus.
     """
     df_map: dict[str, int] = ref_bigrams.get("df", {})
     unseen_occ = 0
@@ -193,11 +194,60 @@ MIN_REFERENCE_PAPERS = 20
 BASELINE_FILES = ("ref_vocab.json", "ref_bigrams.json.gz", "ref_word_lm.txt.gz", "ref_stats.json")
 
 
+SLICES = ("all", "ml_nlp", "systems_bench", "acl_award", "ml_oral_spotlight", "usenix_systems")
+
+
+def validate_generation(directory, stats, lm):
+    meta = stats["meta"]
+    required = {r[0] for r in METRIC_SPECS}
+    for family in ORTHOGONAL_FAMILIES:
+        required.update(family["metrics"])
+    for name in SLICES:
+        group = stats[name]
+        if not required.intersection(group):
+            raise ValueError(f"No comparable writing metrics for {name}")
+        if required - group.keys():
+            raise ValueError(f"Incomplete {name} metrics")
+        for key in required:
+            row = group[key]
+            values = row["sorted_values"]
+            bounds = [
+                row[k] for k in ("min", "p2", "p5", "p10", "p25", "p50", "p75", "p90", "p95", "p98", "max")
+            ]
+            if (
+                not 5 <= len(values) == row["n"] <= meta["slice_counts"][name]
+                or sorted(values) != values
+                or sorted(bounds) != bounds
+                or not all(math.isfinite(x) for x in values + bounds)
+            ):
+                raise ValueError(f"Invalid distribution for {name}/{key}")
+    if meta["schema"] != "1.2.0":
+        raise ValueError("Unsupported baseline schema")
+    for name in BASELINE_FILES:
+        if name != "ref_stats.json" and meta["files"][name] != pdf_digest(directory / name):
+            raise ValueError(f"Checksum mismatch for {name}")
+    unsigned = {**stats, "meta": {k: v for k, v in meta.items() if k != "sha256_prefix"}}
+    payload = json.dumps(unsigned, indent=2, ensure_ascii=False).encode()
+    if hashlib.sha256(payload).hexdigest()[:12] != meta["sha256_prefix"]:
+        raise ValueError("Statistics checksum mismatch")
+    if [len(lm["bi"]), lm["total_tokens"]] != meta["lm_counts"]:
+        raise ValueError("Invalid LM counts")
+    left = [0] * len(lm["uni"])
+    right = left.copy()
+    for (a, b), count in lm["bi"].items():
+        if min(a, b, count - 1) < 0:
+            raise ValueError("Invalid LM transition")
+        left[a] += count
+        right[b] += count
+    if left != lm["prev_c"] or right != lm["uni"]:
+        raise ValueError("Inconsistent LM marginals")
+
+
 def load_baseline(directory: Path):
     """Read one complete writing baseline. Small venue slices are allowed."""
     missing = [name for name in BASELINE_FILES if not (directory / name).is_file()]
     if missing:
-        raise ValueError("Missing pre-2022 baseline files: " + ", ".join(missing))
+        raise ValueError("Missing 2020–2023 baseline files: " + ", ".join(missing))
     try:
         generation = directory.stat()
         stats = json.loads((directory / "ref_stats.json").read_text(encoding="utf-8"))
@@ -205,6 +255,7 @@ def load_baseline(directory: Path):
         with gzip.open(directory / "ref_bigrams.json.gz", "rt", encoding="utf-8") as gz:
             bigrams = json.load(gz)
         lm = load_word_lm(directory / "ref_word_lm.txt.gz")
+        validate_generation(directory, stats, lm)
         if directory.stat().st_ino != generation.st_ino:
             raise ValueError("Reference data changed during reading. Retry the comparison.")
         meta = stats["meta"]
@@ -252,7 +303,7 @@ def compare_against_reference(
     ref_stats: dict[str, Any],
     group_key: str = "all",
 ) -> list[dict[str, Any]]:
-    """Score each metric via pure pre-2022 two-sided distributional fidelity (3 tiers: EXTREME / FAIL / WARN)."""
+    """Score each metric via pure 2020–2023 two-sided distributional fidelity (3 tiers: EXTREME / FAIL / WARN)."""
     dist_map = ref_stats.get(group_key, ref_stats.get("all", {}))
     rows = []
     for key, group, label, mode in METRIC_SPECS:
@@ -322,7 +373,15 @@ def compare_against_reference(
             "p10": p10, "p25": p25, "p50": p50, "p75": p75, "p90": p90,
             "p95": round(p95, 4),
             "max": round(ref_max, 4),
-            "percentile": round(pct, 1),
+            "percentile": pct,
+            "reference": {"p75": p75, "p90": p90} if zero_inflated else {"p5":p5, "p50":p50, "p95":p95},
+            "tier": "EXTREME" if is_extreme else status,
+            "slice": group_key,
+            "criterion": ("Descriptive only" if mode=="info" else
+                          "FAIL >P90, WARN >P75, extreme at P98" if zero_inflated else
+                          "FAIL outside P5–P95, WARN outer P10–P90 bands, extreme at P2/P98"),
+            "why": writing_reason(key,group,side),
+            "localization": label,
             "status": status,
         })
     return rows
@@ -331,7 +390,7 @@ def compare_against_reference(
 def evaluate_orthogonal_families(comparisons: list[dict[str, Any]]) -> dict[str, Any]:
     """Aggregate Layer 3 two-sided distributional fidelity metrics into 8 orthogonal families.
 
-    Also spotlights all EXTREME outliers (<=P2 or >=P98, or outside pre-2022 [min, max])
+    Also spotlights all EXTREME outliers (<=P2 or >=P98, or outside 2020–2023 [min, max])
     and explicitly exposes WARN (P5-P10 / P90-P95) borderline drifts per family.
     """
     by_key = {c["key"]: c for c in comparisons}
@@ -384,7 +443,7 @@ def evaluate_orthogonal_families(comparisons: list[dict[str, Any]]) -> dict[str,
             "fix_hint": fam["fix_hint"],
         })
 
-    # Collect all extreme pre-2022 outliers across gated family metrics (P0-P2 / P98-P100 spotlight)
+    # Collect all extreme 2020–2023 outliers across gated family metrics (P0-P2 / P98-P100 spotlight)
     gated_keys = {k for fam in ORTHOGONAL_FAMILIES for k in fam["metrics"]}
     all_extremes = [
         {

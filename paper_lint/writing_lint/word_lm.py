@@ -1,8 +1,8 @@
-"""Pure pre-2022 corpus statistical language model & local chaining (zero hardcoded wordlists).
+"""Pure 2020–2023 corpus statistical language model & local chaining (zero hardcoded wordlists).
 
 Implements two empirically validated, topic-resistant, zero-blacklist writing signals:
   1. `word_lm_h2` / `word_lm_sent_sd`: smoothed word-bigram cross-entropy (bits/token)
-     estimated strictly from pre-2022 Oral/Spotlight papers (strict LOO on reference papers).
+     estimated strictly from 2020–2023 Oral/Spotlight papers (strict LOO on reference papers).
      Also localizes the highest-surprisal sentences and unexpected transitions in Layer 2
      without any hardcoded AI cliché or verb blacklist.
   2. `echo_delta_pct`: local progressive content-word chaining — fraction of non-closed-class
@@ -75,7 +75,7 @@ def compute_echo_delta_pct(token_sents: list[list[str]]) -> float:
 
 
 def build_word_lm_data(doc_sents_list: list[list[list[str]]]) -> dict[str, Any]:
-    """Build exact pre-2022 bigram LM counts from reference document token-sentence lists.
+    """Build exact 2020–2023 bigram LM counts from reference document token-sentence lists.
 
     Vocabulary keeps all token types appearing in >=2 reference documents (plus '#' if >=2 docs);
     index 0 = <BOS>, index 1 = <UNK>, indices 2..V = sorted vocabulary tokens.
@@ -116,7 +116,7 @@ def build_word_lm_data(doc_sents_list: list[list[list[str]]]) -> dict[str, Any]:
 
 
 def save_word_lm(lm_data: dict[str, Any], path: Path) -> None:
-    """Serialize exact pre-2022 bigram LM into a compact (~530 KB) gzipped text table."""
+    """Serialize exact 2020–2023 bigram LM into a compact (~530 KB) gzipped text table."""
     vocab: list[str] = lm_data["vocab"]
     uni: list[int] = lm_data["uni"]
     prev_c: list[int] = lm_data["prev_c"]
@@ -136,12 +136,11 @@ def save_word_lm(lm_data: dict[str, Any], path: Path) -> None:
         lines.append(f"{p}\t" + " ".join(by_p[p]))
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    with gzip.open(path, "wt", encoding="utf-8") as gz:
-        gz.write("\n".join(lines))
+    path.write_bytes(gzip.compress("\n".join(lines).encode(), mtime=0))
 
 
 def load_word_lm(path: Path) -> dict[str, Any]:
-    """Load compact gzipped pre-2022 bigram LM (~15-30 ms)."""
+    """Load compact gzipped 2020–2023 bigram LM (~15-30 ms)."""
     with gzip.open(path, "rt", encoding="utf-8") as gz:
         lines = gz.read().splitlines()
     hdr = lines[0].split("\t")
@@ -176,7 +175,7 @@ def score_word_lm(
     doc_df_ref: dict[str, int] | None = None,
     is_in_ref_corpus: bool = False,
 ) -> dict[str, Any]:
-    """Score smoothed word-bigram cross-entropy against the pre-2022 corpus LM.
+    """Score smoothed word-bigram cross-entropy against the 2020–2023 corpus LM.
 
     sent_records: list of {"page": int, "section": str, "quote": str, "tokens": list[str]}.
     When is_in_ref_corpus=True, performs strict leave-one-out subtraction of this paper's
@@ -238,7 +237,7 @@ def score_word_lm(
             if wi in dropped_vocab_ids:
                 wi = 1
             if wi >= 2:
-                # Score ONLY in-vocabulary pre-2022 tokens (prevents both OOV gibberish <UNK> discounts
+                # Score ONLY in-vocabulary 2020–2023 tokens (prevents both OOV gibberish <UNK> discounts
                 # and unfair topic penalties on novel post-2022 system/benchmark names).
                 u_cnt = max(0, uni[wi] - sub_uni.get(wi, 0))
                 pu = (u_cnt + 0.5) / denom_uni

@@ -1,4 +1,4 @@
-"""Pillar 2: Deterministic pre-2022 Oral/Spotlight writing statistics & anti-AI-prose extractor.
+"""Pillar 2: Deterministic 2020–2023 Oral/Spotlight writing statistics & anti-AI-prose extractor.
 
 Computes structured, PDF-apples-to-apples text, structure, concept-load, defensive-hedging,
 prose-table duplication, citation-lineage, and macro-budget metrics across seven families:
@@ -351,8 +351,8 @@ PAREN_CITE_RE = re.compile(
     r"|\[(?:[^\[\]]{0,160}?(?:[A-Z][A-Za-z'\-]{1,22}(?:\s+et\s+al\.|\s+(?:and|&)\s+[A-Z][A-Za-z'\-]{1,22})?,?\s*(?:19[6-9]\d|20[0-2]\d)[a-z]?)(?:\s*;\s*[^\[\]]{0,120}?(?:19[6-9]\d|20[0-2]\d)[a-z]?)*)\]"
     r"|\[\s*(?:19[6-9]\d|20[0-2]\d)[a-z]?(?:\s*[,;]\s*(?:19[6-9]\d|20[0-2]\d)[a-z]?)*\s*\]"
 )
-NUM_CITE_RE = re.compile(r"(?<!\w)\[\s*\d{1,3}(?:\s*[,–\-]\s*\d{1,3})*\s*\]")
-ROUND_NUM_CITE_RE = re.compile(r"(?<!\w)\(\s*\d{1,3}(?:\s*[,–\-]\s*\d{1,3})*\s*\)")
+NUM_CITE_RE = re.compile(r"(?<!\w)\[\s*\d{1,3}(?:\s*[,;–\-]\s*\d{1,3})*\s*\]")
+ROUND_NUM_CITE_RE = re.compile(r"(?<!\w)\(\s*\d{1,3}(?:\s*[,;–\-]\s*\d{1,3})*\s*\)")
 _NOT_NUM_CITE_BEFORE_RE = re.compile(
     r"\b(?:scores?|values?|range(?:\s+of)?|scale(?:\s+of)?|ci|interval(?:\s+of)?|weights?|vector|array|list|set|indices|dims?|shape|bounds?|percentiles?|quantiles?|between|from|within|in\s+the\s+range|of)\s*$",
     re.I,
@@ -463,6 +463,11 @@ def split_sentences(text: str) -> list[str]:
     return out
 
 
+def _round_citations(text):
+    # Infer numeric citation style only from grouped evidence, never a lone equation.
+    return bool(re.search(r"\(\s*\d{1,3}\s*(?:;\s*|\)\s*\(\s*)\d{1,3}\s*[;)]", text))
+
+
 def analyze_citations_in_text(
     text: str,
     citation_style: str,
@@ -481,7 +486,7 @@ def analyze_citations_in_text(
         ref_cap = max_ref_num if max_ref_num >= 5 else 75
         def _repl_num(m: re.Match, is_round: bool = False) -> str:
             nonlocal n_inst, n_groups, n_narrative
-            before = text[max(0, m.start() - 35):m.start()]
+            before = m.string[max(0, m.start() - 35):m.start()]
             if _NOT_NUM_CITE_BEFORE_RE.search(before):
                 return m.group(0)
             if is_round and _NOT_ROUND_CITE_BEFORE_RE.search(before):
@@ -495,7 +500,7 @@ def analyze_citations_in_text(
             if len(nums_in) >= 3 and min(nums_in) >= 50 and nums_in != sorted(nums_in):
                 return m.group(0)
             cnt = 0
-            for part in re.split(r"\s*,\s*", inner):
+            for part in re.split(r"\s*[,;]\s*", inner):
                 rm = re.fullmatch(r"(\d+)\s*[–\-]\s*(\d+)", part.strip())
                 if rm:
                     a, b = int(rm.group(1)), int(rm.group(2))
@@ -511,8 +516,7 @@ def analyze_citations_in_text(
                 return " "
             return m.group(0)
         cleaned = NUM_CITE_RE.sub(lambda m: _repl_num(m, False), text)
-        # Only match round-paren numeric citations `(1, 2)` when TeX explicitly declares natbib round+numbers!
-        if natbib_num_style == "round":
+        if natbib_num_style == "round" or (not natbib_num_style and _round_citations(text)):
             cleaned = ROUND_NUM_CITE_RE.sub(lambda m: _repl_num(m, True), cleaned)
     else:
         _ay_sub_re = re.compile(
@@ -879,6 +883,8 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
     natbib_num_style = getattr(tex_proj, "natbib_num_style", "") if tex_proj else ""
     main_paras = [p for p in paper.paragraphs if p.zone == "main_core"]
     main_text = " ".join(p.text for p in main_paras)
+    if not natbib_num_style and paper.citation_style == "numbered" and _round_citations(main_text):
+        natbib_num_style = "round"
     main_words = re.findall(r"[A-Za-z0-9]+(?:['\-][A-Za-z0-9]+)*", main_text)
     n_main_words = max(1, len(main_words))
     n_main_chars = max(1, sum(p.total_chars for p in main_paras))
@@ -1102,8 +1108,8 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
     narrative_cite_pct = round(n_narrative_cites / max(1, total_cite_groups) * 100.0, 2) if total_cite_groups else 0.0
 
     # Citation concentration (re-citation of core works) & Related-Work quarantine (#57/#58)
-    _num_br_re = re.compile(r"\[(\d+(?:\s*[-–,]\s*\d+)*)\]")
-    _num_round_re = re.compile(r"(?<!\w)\((\d+(?:\s*[-–,]\s*\d+)*)\)")
+    _num_br_re = re.compile(r"\[(\d+(?:\s*[-–,;]\s*\d+)*)\]")
+    _num_round_re = re.compile(r"(?<!\w)\((\d+(?:\s*[-–,;]\s*\d+)*)\)")
     _ay_item_re = re.compile(
         r"([A-Z][A-Za-z'\-]{1,20}(?:\s+(?:et\s+al\.?|and\s+[A-Z][A-Za-z'\-]{1,20}|&\s+[A-Z][A-Za-z'\-]{1,20}))?)"
         r"[\s,]*(?:[\(\[]|,?\s*)((?:19|20)\d{2}[a-z]?)\b"
@@ -1133,7 +1139,7 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
                     continue
                 if _is_rnd and _NOT_ROUND_CITE_BEFORE_RE.search(before_b):
                     continue
-                parts = [x.strip() for x in m.group(1).split(",")]
+                parts = [x.strip() for x in re.split("[,;]", m.group(1))]
                 ids, ok_b = [], True
                 for part in parts:
                     if "-" in part or "–" in part:
@@ -1494,31 +1500,31 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
         degenerate_prose_flags.append({
             "rule": "IN.duplicate_prose",
             "severity": "FAIL",
-            "message": f"{_dup_paras}/{len(_norm_para_toks)} ({dup_para_pct:.1f}%) main-body paragraphs are exact or near-duplicates (pre-2022 max is 1.1%).",
+            "message": f"{_dup_paras}/{len(_norm_para_toks)} ({dup_para_pct:.1f}%) main-body paragraphs are exact or near-duplicates.",
         })
     elif _dup_sents >= 6 and dup_sent_pct >= 10.0:
         degenerate_prose_flags.append({
             "rule": "IN.duplicate_prose",
             "severity": "FAIL",
-            "message": f"{_dup_sents}/{len(_long_sents)} ({dup_sent_pct:.1f}%) main-body sentences (>=8w) are exact duplicates (pre-2022 max is 2.1%).",
+            "message": f"{_dup_sents}/{len(_long_sents)} ({dup_sent_pct:.1f}%) main-body sentences (>=8w) are exact duplicates.",
         })
     elif ngram8_dup_pct >= 12.0:
         degenerate_prose_flags.append({
             "rule": "IN.duplicate_prose",
             "severity": "FAIL",
-            "message": f"Repeated 8-word template spans account for {ngram8_dup_pct:.1f}% of main prose (pre-ChatGPT median 0.3%, max 3.4%).",
+            "message": f"Repeated 8-word template spans account for {ngram8_dup_pct:.1f}% of main prose.",
         })
     elif ngram8_dup_pct >= 6.0:
         degenerate_prose_flags.append({
             "rule": "W.repetitive_templates",
             "severity": "WARN",
-            "message": f"High 8-word phrase repetition ({ngram8_dup_pct:.1f}% of main prose; pre-ChatGPT max is 3.4%).",
+            "message": f"High 8-word phrase repetition ({ngram8_dup_pct:.1f}% of main prose).",
         })
     if n_main_words >= 800 and (total_cite_inst == 0 or (paper.n_references >= 15 and total_cite_inst <= 2)):
         degenerate_prose_flags.append({
             "rule": "IN.uncited_body",
             "severity": "FAIL",
-            "message": f"Main body has {n_main_words} words with only {total_cite_inst} detected in-text citation(s) despite {paper.n_references} references (all 119 pre-ChatGPT papers have >=15 in-text citations).",
+            "message": f"Main body has {n_main_words} words with only {total_cite_inst} detected in-text citation(s) despite {paper.n_references} references.",
         })
     if (
         (not math.isnan(prose_zlib_2k) and prose_zlib_2k < 0.41)
@@ -1530,14 +1536,14 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
             "severity": "FAIL",
             "message": (
                 f"Degenerate low-entropy boilerplate prose detected (zlib_2k={prose_zlib_2k:.3f}, MATTR-100={_mattr_val:.3f}, "
-                f"func_words={func_word_alpha_pct:.1f}%; all 119 pre-2022 papers fall within zlib 0.459-0.528, MATTR 0.604-0.735, func 31.8-43.6%)."
+                f"func_words={func_word_alpha_pct:.1f}%)."
             ),
         })
     elif not math.isnan(prose_zlib_2k) and prose_zlib_2k < 0.47 and _mattr_val < 0.62 and func_word_alpha_pct > 41.0:
         degenerate_prose_flags.append({
             "rule": "W.low_complexity_prose",
             "severity": "WARN",
-            "message": f"Unusually repetitive/smoothed prose (zlib_2k={prose_zlib_2k:.3f}, MATTR-100={_mattr_val:.3f}, func_words={func_word_alpha_pct:.1f}%; 0/119 pre-2022 papers hit all three extremes).",
+            "message": f"Unusually repetitive/smoothed prose (zlib_2k={prose_zlib_2k:.3f}, MATTR-100={_mattr_val:.3f}, func_words={func_word_alpha_pct:.1f}%).",
         })
     if paper.citation_style == "numbered" and paper.n_references >= 5:
         tot_num_mentions = len(_num_ev) + out_of_range_cites
@@ -1988,7 +1994,7 @@ METRIC_SPECS = [
     ("sent_concepts_mean", "terms_code", "Mean concept/term units per sentence", "fidelity"),
     ("sent_concepts_p90", "terms_code", "Sentence concept/term units P90", "fidelity"),
     ("sent_concept_overload_pct", "terms_code", "Concept-overloaded sentences >=4 units (%)", "fidelity"),
-    ("unseen_bigram_per_1000w", "terms_code", "Implicit novel 2-word compounds (pre-2022 DF=0, /1000w)", "fidelity"),
+    ("unseen_bigram_per_1000w", "terms_code", "Implicit novel 2-word compounds (2020–2023 DF=0, /1000w)", "fidelity"),
     ("unseen_rep_bigram_per_1000w", "terms_code", "Repeated novel 2-word compounds (>=2x, /1000w)", "fidelity"),
     ("coined_terms_per_1000w", "terms_code", "Coined/marked terms (/1000w)", "fidelity"),
     ("oneoff_term_pct", "terms_code", "One-off coined terms <=2 uses (%)", "fidelity"),
@@ -2117,9 +2123,9 @@ METRIC_SPECS = [
     ("because_open_pct", "prose_ai", "Sentences opening with 'Because ...' (%)", "fidelity"),
     ("latin_abbr_sent_pct", "prose_ai", "Sentences w/ 'e.g./i.e./etc./vs.' (%)", "fidelity"),
     ("triadic_list_per_1000w", "prose_ai", "Triadic 'X, Y, and Z' lists (/1000w)", "fidelity"),
-    ("word_lm_h2", "prose_ai", "Pre-2022 word-bigram LM cross-entropy (bits/tok, LOO)", "fidelity"),
-    ("word_lm_sent_sd", "prose_ai", "Pre-2022 word-bigram LM sentence std dev (bits)", "fidelity"),
-    ("vocab_surprisal_loo", "prose_ai", "Pre-2022 unigram vocab surprisal (LOO)", "fidelity"),
+    ("word_lm_h2", "prose_ai", "2020–2023 word-bigram LM cross-entropy (bits/tok, LOO)", "fidelity"),
+    ("word_lm_sent_sd", "prose_ai", "2020–2023 word-bigram LM sentence std dev (bits)", "fidelity"),
+    ("vocab_surprisal_loo", "prose_ai", "2020–2023 unigram vocab surprisal (LOO)", "fidelity"),
     ("prose_zlib_2k", "prose_ai", "Prose compression ratio (2KB zlib-9, K-complexity)", "fidelity"),
     ("prose_zlib_clean_16k", "prose_ai", "Clean prose compression ratio (16KB prefix zlib-9)", "fidelity"),
     ("mattr_100", "prose_ai", "Lexical diversity MATTR-100", "fidelity"),

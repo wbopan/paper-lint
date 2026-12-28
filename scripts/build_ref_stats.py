@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Rebuild bundled pre-2022 baselines (ref_stats.json, ref_vocab.json, ref_bigrams.json.gz)
-and data/ref_papers_metrics.csv from pre-2022 Oral/Spotlight/Award/Systems PDFs.
+"""Rebuild bundled 2020-2023 baselines (ref_stats.json, ref_vocab.json, ref_bigrams.json.gz)
+and data/ref_papers_metrics.csv from 2020-2023 Oral/Spotlight/Award/Systems PDFs.
 
-Prints full LOO 8-family orthogonal pass-gate calibration across all valid pre-2022 papers.
+Prints full LOO 8-family orthogonal pass-gate calibration across all valid 2020-2023 papers.
 
 Usage:
   python scripts/build_ref_stats.py --rebuild
@@ -36,6 +36,7 @@ sys.path.insert(0, str(ROOT))
 from paper_lint.writing_lint.reference import (
     BASELINE_FILES, MIN_REFERENCE_PAPERS, add_corpus_metrics, load_baseline, pdf_digest,
 )
+from paper_lint.layout import measure_layout
 from paper_lint.pdf_parser import parse_paper_pdf
 from paper_lint.writing_lint import (
     METRIC_SPECS,
@@ -61,13 +62,14 @@ def _parse_one(item: dict[str, Any]) -> dict[str, Any]:
     pdf_path = _resolve_pdf(item["local_pdf"])
 
     def _alarm_handler(signum, frame):
-        raise TimeoutError("parse_timeout_25s")
+        raise TimeoutError("parse_timeout_90s")
 
     signal.signal(signal.SIGALRM, _alarm_handler)
-    signal.alarm(25)
+    signal.alarm(90)
     try:
         parsed = parse_paper_pdf(pdf_path, max_pages=20)
         res = extract_text_metrics(parsed)
+        layout = measure_layout(parsed, res["metrics"]["main_words"])
         signal.alarm(0)
         m = res["metrics"]
         ev = res["evidence"]
@@ -90,7 +92,7 @@ def _parse_one(item: dict[str, Any]) -> dict[str, Any]:
             "ok": reason is None,
             "drop_reason": reason,
             "warnings": parsed.parse_warnings,
-            "metrics": m,
+            "metrics": m, "layout": layout,
             "lower_word_counts": ev["lower_word_counts"],
             "content_bigram_counts": ev["content_bigram_counts"],
             "core_noun_mod_counts": ev.get("core_noun_mod_counts", {}),
@@ -153,7 +155,7 @@ def rebuild(stage: Path) -> None:
     t0 = time.time()
     man = json.loads(MANIFEST_PATH.read_text())
     papers = man["papers"]
-    print(f"Parsing {len(papers)} pre-2022 reference PDFs...", flush=True)
+    print(f"Parsing {len(papers)} 2020-2023 reference PDFs...", flush=True)
 
     parsed_rows = []
     with concurrent.futures.ProcessPoolExecutor(max_workers=4) as ex:
@@ -166,8 +168,8 @@ def rebuild(stage: Path) -> None:
         print(f"Dropped {row['id']}: {row['drop_reason']}", flush=True)
     print(f"Parsed OK: {len(valid)}/{len(papers)}, dropped: {len(dropped)} ({collections.Counter(d['drop_reason'] for d in dropped)})", flush=True)
 
-    if len(valid) < MIN_REFERENCE_PAPERS:
-        raise ValueError(f"Only {len(valid)} valid papers, need at least {MIN_REFERENCE_PAPERS}. Baseline unchanged.")
+    if dropped or len(valid) < MIN_REFERENCE_PAPERS:
+        raise ValueError(f"Only {len(valid)} valid papers, need all {len(papers)} and at least {MIN_REFERENCE_PAPERS}. Baseline unchanged.")
 
     # 1. Build LOO unigram DF table (ref_vocab.json)
     df_counter = collections.Counter()
@@ -190,10 +192,9 @@ def rebuild(stage: Path) -> None:
         "n_unique_bigrams": len(bg_df),
         "df": dict(bg_df),
     }
-    with gzip.open(stage / "ref_bigrams.json.gz", "wt", encoding="utf-8") as gz:
-        json.dump(ref_bigrams, gz, ensure_ascii=False)
+    (stage / "ref_bigrams.json.gz").write_bytes(gzip.compress(json.dumps(ref_bigrams, ensure_ascii=False).encode(), mtime=0))
 
-    # 2b. Build exact pre-2022 word-bigram LM (ref_word_lm.txt.gz) & doc-DF table for strict LOO
+    # 2b. Build exact 2020-2023 word-bigram LM (ref_word_lm.txt.gz) & doc-DF table for strict LOO
     lm_doc_sents = [[s["tokens"] for s in r.get("lm_sent_records", []) if s.get("tokens")] for r in valid]
     word_lm_data = build_word_lm_data(lm_doc_sents)
     save_word_lm(word_lm_data, stage / "ref_word_lm.txt.gz")
@@ -220,8 +221,10 @@ def rebuild(stage: Path) -> None:
     }
     ref_stats: dict[str, Any] = {
         "meta": {
-            "built_at": time.strftime("%Y-%m-%d %H:%M:%S %Z"),
-            "cutoff": "Strictly pre-ChatGPT conference proceedings (2020-2022, submitted <= June 2022)",
+            "schema": "1.2.0",
+            "files": {name: pdf_digest(stage / name) for name in BASELINE_FILES if name != "ref_stats.json"},
+            "lm_counts": [len(word_lm_data["bi"]), word_lm_data["total_tokens"]],
+            "cutoff": "Selected 2020-2023 papers including 10 ICLR preprints",
             "total_corpus_pdfs": len(papers),
             "parsed_valid": len(valid),
             "dropped_parse": len(dropped),
@@ -230,11 +233,19 @@ def rebuild(stage: Path) -> None:
             "by_venue": dict(collections.Counter(r["venue"] for r in valid)),
             "by_year": dict(collections.Counter(str(r["year"]) for r in valid)),
             "by_genre": dict(collections.Counter(r["genre"] for r in valid)),
-            "elapsed_sec": round(time.time() - t0, 1),
         }
     }
     for sname, srows in slices.items():
         ref_stats[sname] = compute_group_quantiles(srows)
+
+    pools = collections.defaultdict(list)
+    for r in valid:
+        values, figures, floats, _ = r["layout"]
+        for item in [values, *figures]:
+            for key, value in item.items():
+                pools[key].append(value)
+        pools["distance"].extend(f["distance"] for f in floats if f["distance"] is not None)
+    ref_stats["layout"] = {k: sorted(v) for k, v in pools.items()}
 
     # 4. Strict Leave-One-Out calibration of the 8-Family Orthogonal Pass Gate (excludes paper i from quantiles!)
     loo_fam_fails = []
@@ -278,7 +289,7 @@ def rebuild(stage: Path) -> None:
     pd.DataFrame(flat_rows).to_csv(stage / REF_CSV_PATH.name, index=False)
 
     print("Slice counts:", ref_stats["meta"]["slice_counts"])
-    print("8-Family Gate Calibration (pre-2022):", gate_calib)
+    print("8-Family Gate Calibration (2020-2023):", gate_calib)
 
     stats, *_ = load_baseline(stage)
     csv_rows = pd.read_csv(stage / REF_CSV_PATH.name)
@@ -307,14 +318,17 @@ def exchange_directories(a: Path, b: Path) -> None:
 def publish(stage: Path) -> None:
     """Publish the package as one generation. Keep the corpus outside it."""
     figure = "figlint_features.csv"
-    allowed = {*BASELINE_FILES, figure}
+    extras = [figure, "ref_semantic_stats.json", "ref_style.json"]
+    allowed = {*BASELINE_FILES, *extras}
     if PKG_DATA_DIR.is_symlink() or any(
         p.name not in allowed or p.is_symlink() or not p.is_file() for p in PKG_DATA_DIR.iterdir()
     ):
         raise ValueError("Unexpected package data entries. Baseline unchanged.")
     bundle = stage / "bundle"
     bundle.mkdir()
-    shutil.copy2(PKG_DATA_DIR / figure, bundle / figure)
+    for name in extras:
+        if (PKG_DATA_DIR / name).exists():
+            shutil.copy2(PKG_DATA_DIR / name, bundle / name)
     for name in BASELINE_FILES:
         (stage / name).replace(bundle / name)
 
@@ -350,6 +364,8 @@ def main() -> None:
         for spec in args.compare:
             name, path = spec.split("=", 1)
             pp = parse_paper_pdf(path)
+            if not pp.parse_integrity_ok or not any(p.text.strip() for p in pp.paragraphs if p.zone == "main_core"):
+                raise ValueError(f"{name}: incomplete body parse")
             em = extract_text_metrics(pp)
             add_corpus_metrics(em["metrics"], em["evidence"], ref_vocab, ref_bigrams, word_lm_data, pdf_digest(Path(path)))
             cmps = compare_against_reference(em["metrics"], ref_stats, "all")
@@ -365,4 +381,5 @@ if __name__ == "__main__":
     try:
         main()
     except (OSError, ValueError) as exc:
-        sys.exit(f"Baseline error: {exc}")
+        print(f"INCOMPLETE: {exc}", file=sys.stderr)
+        sys.exit(2)

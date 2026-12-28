@@ -463,7 +463,7 @@ def lint_one_figure_pdf(
         if np.isnan(v) or len(s) < 10:
             continue
         w = 1.0 / s.groupby("paper")[col].transform("size").values
-        q10, q50, q90 = (float(wquantile(s[col].values, w, q)) for q in (0.1, 0.5, 0.9))
+        q5, q10, q50, q90, q95 = (float(wquantile(s[col].values, w, q)) for q in (0.05, 0.1, 0.5, 0.9, 0.95))
         pct = float((w * (s[col].values < v)).sum() / w.sum() * 100.0)
         is_out = (
             (bad_dir == "high" and v > q90)
@@ -476,7 +476,7 @@ def lint_one_figure_pdf(
             "col": col, "label": label, "dim": dim, "direction": bad_dir,
             "value": round(v, 3),
             "p10": round(q10, 3), "p50": round(q50, 3), "p90": round(q90, 3),
-            "pct": round(pct, 1),
+            "pct": pct, "p5": q5, "p95": q95,
             "outside": is_out,
             "side": side,
         }
@@ -566,20 +566,20 @@ def lint_one_figure_pdf(
         zlab_fig_flags.append({
             "rule": "FG.fig_words",
             "severity": "WARN",
-            "message": f"High text count inside figure ({n_words_fig} words > 110w; pre-2022 paper-mean median=52w, P90=105w); let layout speak and move prose to text.",
+            "message": f"High text count inside figure ({n_words_fig} words > 110w); let layout speak and move prose to text.",
         })
     if ftype == "plot" and n_nums_fig > 42:
         zlab_fig_flags.append({
             "rule": "FG.fig_nums",
             "severity": "WARN",
-            "message": f"High total number count inside plot ({n_nums_fig} numbers > 42; pre-2022 paper-mean median=11, P90=38); trim redundant tick/bar annotations.",
+            "message": f"High total number count inside plot ({n_nums_fig} numbers > 42); trim redundant tick/bar annotations.",
         })
     if len(dot_abbrs) >= 2:
         uniq_dots = sorted(set(dot_abbrs))
         zlab_fig_flags.append({
             "rule": "FG.fig_abbr",
             "severity": "WARN",
-            "message": f"Truncated dot-abbreviations inside figure ({len(dot_abbrs)}x: {', '.join(uniq_dots[:10])}; pre-2022 median=0.0, P90=1.5); use plain short words instead of chopped stems.",
+            "message": f"Truncated dot-abbreviations inside figure ({len(dot_abbrs)}x: {', '.join(uniq_dots[:10])}); use plain short words instead of chopped stems.",
         })
     # Compare visible glyph pixels against the background underneath them.
     if contrast_res["n_low_contrast"] >= 1:
@@ -599,7 +599,7 @@ def lint_one_figure_pdf(
         zlab_fig_flags.append({
             "rule": "FG.card_style",
             "severity": "WARN",
-            "message": f"Diagram contains {n_card_bars} vertical colored left-accent card bars (pre-2022 P90=0, P95=1); prefer clean classic academic schematic layout over web/Notion card styling.",
+            "message": f"Diagram contains {n_card_bars} vertical colored left-accent card bars; prefer clean classic academic schematic layout over web/Notion card styling.",
         })
 
     return {
@@ -770,7 +770,7 @@ def run_figlint_on_paper(
     if not has_tex and pdf_main_fig_caps:
         pdf_recon_warns.append(
             f"PDF-only mode: compiled PDF contains {len(pdf_main_fig_caps)} main-body figure caption(s), "
-            "but single-figure vector/style auditing requires LaTeX source (\\includegraphics); checking rendered PDF figure text stats only."
+            "but single-figure vector/style auditing requires LaTeX source (\\includegraphics); compiled crops remain available for advisory checks."
         )
     elif has_tex and len(pdf_main_fig_caps) > len(tex_main_figs):
         pdf_recon_warns.append(

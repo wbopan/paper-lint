@@ -1,8 +1,8 @@
-"""Unified CLI entry point for paper-lint v1.1.0 (offline-first by default).
+"""Unified CLI entry point for paper-lint v1.2.0 (offline-first by default).
 
 Aggregates:
   - figure_lint  (Pillar 1: 312-fig directional LOO style lint + anti-bypass + cross-fig consistency)
-  - writing_lint (Pillar 2: pre-2022 Oral/Spotlight pure two-sided distributional fidelity, word-bigram LM & 8-family scorecard)
+  - writing_lint (Pillar 2: 2020–2023 Oral/Spotlight pure two-sided distributional fidelity, word-bigram LM & 8-family scorecard)
   - zlab_lint    (Pillar 3: multi-file TeX/BibTeX/layout/typography + TeX<->PDF integrity)
   - llm_lint     (Optional `--llm` chunked, quote-verified semantic enhancer)
 
@@ -160,12 +160,12 @@ def compute_verdict(
     if ts_block.get("enabled") and n_fam_fail >= 3:
         bad_fams = [f["name"] for f in fam_eval.get("families", []) if f["status"] == "FAIL"]
         blockers.append(
-            f"Layer 3 ({n_fam_tot}-Family Distributional Fidelity): {n_fam_fail}/{n_fam_tot} orthogonal families outside pre-2022 thresholds "
+            f"Layer 3 ({n_fam_tot}-Family Distributional Fidelity): {n_fam_fail}/{n_fam_tot} orthogonal families outside 2020–2023 thresholds "
             f"(gate allows <=2): {', '.join(bad_fams)}."
         )
     elif ts_block.get("enabled") and n_fam_fail > 0:
         bad_fams = [f["name"] for f in fam_eval.get("families", []) if f["status"] == "FAIL"]
-        warnings_list.append(f"{n_fam_fail}/{n_fam_tot} writing families outside pre-2022 thresholds: {', '.join(bad_fams)}.")
+        warnings_list.append(f"{n_fam_fail}/{n_fam_tot} writing families outside 2020–2023 thresholds: {', '.join(bad_fams)}.")
 
     if coverage["source_mode"] == "pdf_only":
         warnings_list.append("PDF-only run: LaTeX source, BibTeX, and single-figure vector checks were NOT run.")
@@ -260,6 +260,7 @@ def lint_paper(
     base_url: str | None = None,
     skip_figlint: bool = False,
     prev_json: str | None = None,
+    semantic: bool = False,
 ) -> dict[str, Any]:
     active = set(pillars) if pillars is not None else set(ALL_PILLARS)
     if skip_figlint:
@@ -277,6 +278,7 @@ def lint_paper(
     pillars_skipped: list[str] = [p for p in ALL_PILLARS if p not in active]
     pillars_error: list[str] = []
 
+    ref_stats = None
     # Pillar 2: writing_lint
     ts_block: dict[str, Any] = {
         "enabled": "writing" in active,
@@ -378,6 +380,25 @@ def lint_paper(
             "pdf_reconciliation_warnings": [],
         }
 
+    layout = []
+    if parsed.parse_integrity_ok and active.intersection({"zlab", "figure"}) and "writing" not in pillars_error:
+        from .layout import layout_findings
+        refs = ref_stats or load_baseline(PKG_DATA_DIR)[0]
+        words = ts_block["metrics"].get("main_words") or extract_text_metrics(parsed)["metrics"]["main_words"]
+        layout = layout_findings(parsed, words, refs["layout"], active, tex_proj)
+
+    semantic_result = None
+    if semantic:
+        try:
+            from .semantic_lint import run
+            semantic_result = run(parsed, ref_slice)
+        except (ImportError, OSError, ValueError, RuntimeError, KeyError) as exc:
+            semantic_result = {"status": "UNAVAILABLE", "error": (
+                "Optional diagnostics unavailable. Run pip install 'paper-lint[semantic]' "
+                "and install en_core_web_sm and the cached SciBERT files described in README. "
+                f"({exc})"
+            )}
+
     # Optional LLM semantic enhancer
     llm_res = None
     if enable_llm:
@@ -401,8 +422,14 @@ def lint_paper(
 
     verdict = compute_verdict(parsed, coverage, zlab_res, fig_res, ts_block, llm_res)
 
+    if any(f["tier"]=="WARN" for f in layout):
+        verdict["warnings"].append("Review localized layout and figure warnings.")
+        if verdict["status"] == "PASS":
+            verdict["status"] = "PASS_WITH_WARNINGS"
     result = {
-        "version": "1.1.0",
+        "semantic": semantic_result,
+        "layout_findings": layout,
+        "version": "1.2.0",
         "verdict": verdict,
         "coverage": coverage,
         "paper": {
@@ -425,6 +452,8 @@ def lint_paper(
         "text_stats": ts_block,
         "llm": llm_res,
     }
+    from .diagnostics import annotate
+    annotate(result, parsed)
     if prev_json:
         result["diff_prev"] = compute_diff_against_prev(result, Path(prev_json))
     return sanitize_for_json(result)
@@ -433,8 +462,10 @@ def lint_paper(
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="paper-lint",
-        description="Offline-first academic paper linter v1.1.0: figure_lint + writing_lint (pre-2022 Orals) + zlab_lint + optional --llm.",
+        description="Offline-first academic paper linter v1.2.0: figure_lint + writing_lint (2020–2023 Orals) + zlab_lint + optional --llm.",
     )
+    ap.add_argument("--version", action="version", version="%(prog)s 1.2.0")
+    ap.add_argument("--semantic", action="store_true", help="Optional local spaCy/SciBERT diagnostics")
     ap.add_argument("target", help="Paper directory (containing main.pdf/main.tex) or compiled PDF path")
     ap.add_argument("--name", help="Display name for the paper in reports")
     ap.add_argument("--tex", help="Explicit path to root .tex file")
@@ -444,7 +475,7 @@ def main(argv: list[str] | None = None) -> int:
         "--slice",
         default="all",
         choices=["all", "ml_nlp", "systems_bench", "acl_award", "ml_oral_spotlight", "usenix_systems"],
-        help="Pre-2022 reference subgroup for primary percentile comparison (default: all)",
+        help="2020–2023 reference subgroup for primary percentile comparison (default: all)",
     )
     ap.add_argument("--out", help="Write Markdown diagnostic report to this path")
     ap.add_argument("--json", dest="out_json", help="Write strict JSON report to this path")
@@ -474,6 +505,7 @@ def main(argv: list[str] | None = None) -> int:
             name_override=args.name,
             pillars=pillars,
             enable_llm=args.llm,
+            semantic=args.semantic,
             llm_models=models,
             api_key=args.api_key,
             base_url=args.base_url,
@@ -484,6 +516,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[paper-lint ERROR] {e}", file=sys.stderr)
         return 2
 
+    if (res.get("semantic") or {}).get("error"):
+        print(res["semantic"]["error"], file=sys.stderr)
     if res["text_stats"].get("status") == "ERROR":
         print(res["text_stats"]["error"], file=sys.stderr)
     if args.out or args.out_json:

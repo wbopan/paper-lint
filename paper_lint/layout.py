@@ -1,0 +1,211 @@
+"""Measurements shared by corpus calibration and live PDF checks."""
+
+import re
+from collections import Counter
+from itertools import groupby
+from statistics import median
+
+import numpy as np
+
+TAIL = re.compile(
+    r"(?:\([^()]+\)|\[[\d,; –-]+\]|(?:[A-Z][\w’-]+\s+)?(?:et al\.,?\s*)?(?:19|20)\d\d[a-z]?\))[.,;:]?$"
+)
+
+
+def tails(p):
+    count = p.line_pages.count(p.page_end) if p.page_end > p.page_start else 0
+    return bool(p.n_lines > 1 and TAIL.fullmatch(p.last_line_text.strip())), count
+
+
+def float_rows(paper, body):
+    if not paper.is_two_col:
+        return []
+    mentions = {}
+    for p in body:
+        chunks = [(p.page_start, p.text)]
+        if p.line_texts and p.page_start != p.page_end:
+            chunks = [
+                (page, " ".join(t for _, t in lines))
+                for page, lines in groupby(zip(p.line_pages, p.line_texts), key=lambda pair: pair[0])
+            ]
+        for page, raw in chunks:
+            collect_mentions(mentions, page, raw)
+    regions = {
+        (k, r.caption_num, r.page): r.bbox
+        for k, items in (("figure", paper.figure_regions), ("table", paper.tables))
+        for r in items
+    }
+    rows = []
+    for c in paper.captions:
+        if c.zone != "main_core" or c.kind not in ("figure", "table"):
+            continue
+        b = regions.get((c.kind, c.num, c.page), c.bbox)
+        first = mentions.get((c.kind, c.num))
+        rows.append(
+            dict(
+                id=f"{c.kind.title()} {c.num}",
+                page=c.page,
+                first=first,
+                distance=abs(first - c.page) if first else None,
+                full=max(b[2] - b[0], c.bbox[2] - c.bbox[0]) > 0.6 * paper.page_width,
+                top=min(b[1], c.bbox[1]) < 0.22 * paper.page_height,
+            )
+        )
+    return rows
+
+
+def measure_layout(paper, words):
+    body = [p for p in paper.paragraphs if p.zone == "main_core"]
+    floats = float_rows(paper, body)
+    values = {}
+    if floats:
+        for name in ("full", "top"):
+            values[name] = sum(r[name] for r in floats) / len(floats)
+    figures = [
+        dict(words=f.n_words, numbers=f.n_numbers, dot_abbrevs=len(f.dot_abbrs))
+        for f in paper.figure_regions
+        if f.zone == "main_core" and f.n_words >= 5
+    ]
+    headings = []
+    counts = Counter()
+    for p in body:
+        counts[p.section] += len(p.text.split())
+    for h in paper.sections:
+        m = re.match(r"^(\d+(?:\.\d+)*)\.?\s+", h["title"])
+        if h["zone"] == "main_core" and m:
+            headings.append(dict(h, number=m[1], words=counts[h["title"]]))
+    leaves = [
+        h
+        for h in headings
+        if h["words"] and not any(x["number"].startswith(h["number"] + ".") for x in headings)
+    ]
+    values["heading_density"] = 1000 * len(headings) / max(1, words)
+    if leaves:
+        values["leaf_median"] = median(h["words"] for h in leaves)
+    values["dangling_cite"] = sum(tails(p)[0] for p in body)
+    values["page_widow"] = sum(tails(p)[1] == 1 for p in body)
+    values["two_lines"] = sum(tails(p)[1] == 2 for p in body)
+    return values, figures, floats, sorted(leaves, key=lambda h: h["words"])
+
+
+def layout_findings(paper, words, refs, active, project=None):
+    from .diagnostics import distribution
+    from .figure_lint.profile import profiles
+
+    findings = []
+
+    def emit(rule, tier, metrics, pool, scope, criterion, why, location, **extra):
+        comparisons = {k: distribution(v, pool[k]) for k, v in metrics.items()}
+        findings.append(
+            dict(
+                rule=rule,
+                severity=tier,
+                tier=tier,
+                category="Layout" if rule.startswith("LY") else "Figures",
+                value=metrics,
+                reference=comparisons,
+                percentile={k: r["percentile"] for k, r in comparisons.items()},
+                slice=scope,
+                criterion=criterion,
+                why=why,
+                localization=location,
+                location=location,
+                message=criterion,
+                **extra,
+            )
+        )
+
+    if "figure" in active:
+        profiles(paper, refs, emit)
+    if "zlab" not in active:
+        return findings
+    body = [p for p in paper.paragraphs if p.zone == "main_core"]
+    values, _, floats, leaves = measure_layout(paper, words)
+    for p in body:
+        cite, n = tails(p)
+        keys = (["dangling_cite"] if cite else []) + (["page_widow"] if n == 1 else [])
+        if not keys:
+            continue
+        sl = project.locate_quote(p.text[-80:])[0] if project else ""
+        emit(
+            "LY." + keys[0],
+            "WARN",
+            {k: values[k] for k in keys},
+            refs,
+            "all",
+            " + ".join(
+                "isolated citation or parenthesis"
+                if k == "dangling_cite"
+                else "one continuation line at page top"
+                for k in keys
+            ),
+            "Readers must reconnect a detached ending to the claim on the previous line or page.",
+            f"p.{p.page_end} {p.section} {sl or ''} “{p.last_line_text}”",
+            rules=["LY." + k for k in keys],
+            search=p.last_line_text,
+            source_loc=sl,
+        )
+    if values["two_lines"]:
+        emit(
+            "LY.page_widow",
+            "INFO",
+            dict(two_lines=values["two_lines"]),
+            refs,
+            "all",
+            "Two continuation lines, count only",
+            "Two lines often retain enough context for readers to resume the paragraph.",
+            "Main body",
+        )
+    if floats:
+        for f in floats:
+            if f["distance"] is not None:
+                f["reference"] = distribution(f["distance"], refs["distance"])
+        warning = any((f["distance"] or 0) >= 2 for f in floats) or (
+            len(floats) >= 4 and values["full"] >= np.percentile(refs["full"], 95)
+        )
+        emit(
+            "LY.float_rhythm",
+            "WARN" if warning else "INFO",
+            {k: values[k] for k in ("full", "top")},
+            refs,
+            "two-column",
+            "Distance ≥2 pages or full-width share ≥P95 with ≥4 floats",
+            "Page turns separate evidence from its explanation. Frequent full-width floats interrupt both columns.",
+            ", ".join(
+                f"{f['id']} p.{f['page']} first {f['first'] or 'unknown'} gap {f['distance'] if f['distance'] is not None else 'unknown'}"
+                for f in floats
+            ),
+            floats=floats,
+        )
+    leadins = [p for p in body if p.has_leadin_bold]
+    densest = Counter(p.page_start for p in leadins).most_common(1)
+    cluster = [p.leadin_text for p in leadins if p.page_start == densest[0][0]] if densest else []
+    loc = (
+        ", ".join(f"{h['title']} p.{h['page']} ({h['words']} words)" for h in leaves[:3])
+        or "No numbered leaf with body text"
+    )
+    if cluster:
+        loc += f"; most bold lead-ins on p.{densest[0][0]}: " + ", ".join(cluster)
+    emit(
+        "LY.heading_density",
+        "INFO",
+        {k: values[k] for k in ("heading_density", "leaf_median") if k in values},
+        refs,
+        "all",
+        "Numbered headings per 1,000 words and median leaf length",
+        "Short sections and repeated bold openings can make each paragraph feel like a restart.",
+        loc,
+        shortest=leaves[:3],
+        leadins=cluster,
+    )
+    return findings
+
+
+def collect_mentions(mentions, page, raw):
+    text = re.sub(r"(?<=\w)-\s+(?=\w)", "", raw)
+    for m in re.finditer(
+        r"\b(Fig(?:ures?|s?\.)|Tab(?:les?|s?\.))\s*(\d+(?:(?:,\s*(?:and\s+)?|\s+and\s+)\d+)*)", text, re.I
+    ):
+        kind = "figure" if m[1][0].lower() == "f" else "table"
+        for num in re.findall(r"\d+", m[2]):
+            mentions.setdefault((kind, num), page)

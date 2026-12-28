@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "paper-lint"
-version = "1.1.0"
-description = "Offline-first three-pillar linter for ML/CS academic papers: figure style, pre-2022 Oral/Spotlight writing statistics, and LaTeX/BibTeX/layout rules."
+version = "1.2.0"
+description = "Offline-first three-pillar linter for ML/CS academic papers: figure style, 2020–2023 Oral/Spotlight writing statistics, and LaTeX/BibTeX/layout rules."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
@@ -18,6 +18,9 @@ dependencies = [
     "pillow>=10.0",
     "httpx>=0.27",
 ]
+
+[project.optional-dependencies]
+semantic = ["spacy>=3.8,<3.9", "torch>=2.2", "transformers>=5,<6"]
 
 [project.scripts]
 paper-lint = "paper_lint.cli:main"

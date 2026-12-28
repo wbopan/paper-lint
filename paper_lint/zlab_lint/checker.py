@@ -4,7 +4,7 @@ Upgrades over v0.3.0:
   - Multi-file LaTeX support via `TexProject` (\\input / \\include / \\subfile + \\graphicspath + multi-bib).
   - Exact `file.tex:line` source locations on both TeX and PDF findings.
   - TeX<->PDF freshness & consistency verification (`IN.stale_pdf`, `IN.tex_pdf_mismatch`, `IN.unresolved_input`).
-  - Pre-2022 calibrated `C.3` reference threshold (<30 FAIL, 30-44 WARN, >=45 PASS) and cited-only BibTeX audit.
+  - Pre-2022 calibrated `C.3` reference threshold (<20 FAIL, 20-34 WARN, >=35 PASS) and cited-only BibTeX audit.
   - Sentence-local `L.5` check, `longtable` / `[t]` support in `FG.1`, true `end_col` & `main_core_end_page_lines`.
   - Clean Appendix policy: format/grammar checks only (no length, sparse-page, or density penalties on Appendix).
 """
@@ -238,7 +238,7 @@ def run_zlab_checks(
             post_note = " before Limitations/Ethics on the same page (if exempt from page limit, moving it to the next page frees this budget)" if has_post_on_end_pg else ""
             _add(
                 findings, "SUB.1", "Layout/Budget", "WARN",
-                f"Main body ends ~{gap_l:.1f} lines above the bottom margin of p.{end_pg}{post_note} (pre-2022 ACL Award median gap is 0.0 lines; fill cleanly to the bottom line).",
+                f"Main body ends ~{gap_l:.1f} lines above the bottom margin of p.{end_pg}{post_note} (fill cleanly to the bottom line).",
                 search=last_tail, location=f"p.{end_pg}", source_loc=_loc_q(last_tail),
             )
 
@@ -263,7 +263,7 @@ def run_zlab_checks(
         if (not parsed.is_two_col and parsed.abstract_lines > 18) or (parsed.is_two_col and parsed.abstract_lines > 28) or abs_w > 225:
             _add(
                 findings, "S.3", "Structure", "WARN",
-                f"Abstract is {parsed.abstract_lines} lines / {abs_w} words (pre-2022 P90=224w; zlab S.3 targets <=18 single-col lines).",
+                f"Abstract is {parsed.abstract_lines} lines / {abs_w} words (zlab S.3 targets <=18 single-col lines).",
                 search=parsed.abstract_text[:90], location="Abstract (p.1)", source_loc=_loc_q(parsed.abstract_text[:90]),
             )
 
@@ -525,7 +525,9 @@ def run_zlab_checks(
             search=bt["quote"], location=f"p.{bt['page']} col {bt['col']}",
             source_loc=_loc_q(bt["quote"].replace(" / ", "")),
         )
-    main_tight_widows = [p for p in parsed.paragraphs if p.zone == "main_core" and p.n_lines >= 3 and 1 <= p.last_line_words <= 2]
+    from ..layout import tails
+    main_tight_widows = [p for p in parsed.paragraphs if p.zone == "main_core" and p.n_lines >= 3
+                         and not any(tails(p)) and 1 <= p.last_line_words <= 2]
     for w in main_tight_widows:
         _add(
             findings, "LA.1a", "Layout", "WARN",
@@ -533,7 +535,7 @@ def run_zlab_checks(
             search=w.last_line_text or w.text[-60:], location=f"p.{w.page_end} ({w.section})",
             source_loc=_loc_q(w.text[-80:]),
         )
-    widow_paras = [p for p in parsed.paragraphs if p.zone == "main_core" and p.is_widow_para]
+    widow_paras = [p for p in parsed.paragraphs if p.zone == "main_core" and p.is_widow_para and not any(tails(p))]
     for wp in widow_paras:
         _add(
             findings, "LA.1c", "Layout", "WARN",
@@ -581,13 +583,13 @@ def run_zlab_checks(
     if parsed.n_references < 20:
         _add(
             findings, "C.3", "Citations", "FAIL",
-            f"Only {parsed.n_references} references (severely under-grounded; pre-2022 P10 is 32, median is 52).",
+            f"Only {parsed.n_references} references (below the 20-reference minimum).",
             search="References", location="References",
         )
     elif parsed.n_references < 35:
         _add(
             findings, "C.3", "Citations", "WARN",
-            f"{parsed.n_references} references (below pre-2022 P25 of 39 / median 52; consider strengthening scholarly grounding).",
+            f"{parsed.n_references} references (below the 35-reference advisory threshold).",
             search="References", location="References",
         )
 
@@ -980,7 +982,7 @@ def run_zlab_checks(
         elif t.med_font_size > 0 and t.med_font_size / max(1.0, parsed.body_size) < 0.68:
             _add(
                 findings, "FG.6", "Figure/Table", "WARN",
-                f"Main-body Table {t.caption_num} (p.{t.page}) median font is {t.med_font_size:.1f}pt ({t.med_font_size/parsed.body_size:.2f}x body < pre-2022 P10 of 0.68x).",
+                f"Main-body Table {t.caption_num} (p.{t.page}) median font is {t.med_font_size:.1f}pt ({t.med_font_size/parsed.body_size:.2f}x body < 0.68x).",
                 search=f"Table {t.caption_num}", location=f"p.{t.page}",
             )
         h_dots = sorted({tok for c in t.header_cells for tok in find_truncated_dot_abbrs(c)})
@@ -993,19 +995,19 @@ def run_zlab_checks(
         if t.n_fill_colors >= 2:
             _add(
                 findings, "FG.8", "Figure/Table", "WARN",
-                f"Main-body Table {t.caption_num} (p.{t.page}) uses {t.n_fill_colors} distinct background fill colors (pre-2022 P90=0.25); keep tables restrained (B&W or single subtle tint).",
+                f"Main-body Table {t.caption_num} (p.{t.page}) uses {t.n_fill_colors} distinct background fill colors; keep tables restrained (B&W or single subtle tint).",
                 search=f"Table {t.caption_num}", location=f"p.{t.page}",
             )
         if 0 < t.row_spacing_ratio < 0.98:
             _add(
                 findings, "FG.8", "Figure/Table", "WARN",
-                f"Main-body Table {t.caption_num} (p.{t.page}) has cramped vertical row spacing ({t.row_spacing_ratio:.2f}x font < pre-2022 P10 of 0.99x).",
+                f"Main-body Table {t.caption_num} (p.{t.page}) has cramped vertical row spacing ({t.row_spacing_ratio:.2f}x font < 0.99x).",
                 search=f"Table {t.caption_num}", location=f"p.{t.page}",
             )
         if 0 < t.col_gap_p25_ratio < 1.15:
             _add(
                 findings, "FG.8", "Figure/Table", "WARN",
-                f"Main-body Table {t.caption_num} (p.{t.page}) has cramped column gaps ({t.col_gap_p25_ratio:.2f}x font < pre-2022 P10 of 1.15x).",
+                f"Main-body Table {t.caption_num} (p.{t.page}) has cramped column gaps ({t.col_gap_p25_ratio:.2f}x font < 1.15x).",
                 search=f"Table {t.caption_num}", location=f"p.{t.page}",
             )
 
