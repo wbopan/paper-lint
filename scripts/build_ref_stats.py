@@ -41,6 +41,7 @@ from paper_lint.sections import balance_sample, measure_sections
 from paper_lint.framing import table_performance
 from paper_lint.local import measure_labels, phrase_bursts
 from paper_lint.layout import measure_layout
+from paper_lint.table_layout import measure_tables
 from paper_lint.pdf_parser import parse_paper_pdf
 from paper_lint.writing_lint import (
     METRIC_SPECS,
@@ -79,6 +80,8 @@ def _parse_one(item: dict[str, Any]) -> dict[str, Any]:
         sections["caption_stacks"] = len(caption_hits(parsed, nlp))
         labels, fonts = measure_labels(parsed)
         layout = measure_layout(parsed, res["metrics"]["main_words"])
+        tables = [{k: t[k] for k in ("height_pct", "area_pct", "ink_pct") if k in t}
+                  for t in measure_tables(parsed)]
         phrases = sorted({hit[1] for hit in phrase_bursts(parsed)})
         signal.alarm(0)
         m = res["metrics"]
@@ -103,6 +106,7 @@ def _parse_one(item: dict[str, Any]) -> dict[str, Any]:
             "drop_reason": reason,
             "warnings": parsed.parse_warnings,
             "phrases": phrases,
+            "tables": tables,
             "table_performance": table_performance(parsed),
             "sections": sections, "metrics": m, "layout": layout, "labels": labels, "fonts": fonts,
             "lower_word_counts": ev["lower_word_counts"],
@@ -251,6 +255,7 @@ def rebuild(stage: Path) -> None:
     }
     ref_stats: dict[str, Any] = {
         "local": local,
+        "table_layout": {r["digest"]: r["tables"] for r in valid if r["tables"]},
         "meta": {
             "schema": "1.4.0",
             "files": {name: pdf_digest(stage / name) for name in BASELINE_FILES if name != "ref_stats.json"},

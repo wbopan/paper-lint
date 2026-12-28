@@ -52,9 +52,10 @@ def render_markdown_report(result, show_all=False):
         lines += ["", f"Change · High {delta['high']:+d} · Mid {delta['mid']:+d} · Good {delta['good']:+d}"]
     lines += ["", "## Checks", ""]
     for row in result["checks"]:
+        sep = "  \n  " if row["id"] == "TB.layout_density" else " · "
         lines += [
             f"- **{row['title']}** (`{row['id']}`) · {row['priority']} · **{row['status']}**  ",
-            "  Result: " + row["value_and_range"] + " · " + row["where"].replace("\n", " ") + "  ",
+            "  Result: " + row["value_and_range"] + sep + row["where"].replace("\n", sep) + "  ",
             "  Criterion: " + row["criterion"] + "  ",
             "  Why & Suggestion: " + row["why"] + " " + row["suggestion"],
             "",

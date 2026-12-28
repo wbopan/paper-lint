@@ -1690,10 +1690,17 @@ def test_v13_corpus_and_checks():
             assert_flat(data)
             added = {"SEC.balance","SEC.conclusion","SEC.rw_distinct_cites","SEC.footnotes",
                      "LEX.pre2023_missing","LEX.modern_overused","LEX.abstract_framing",
-                     "SEC.heading_style","FG.full_width_only","TB.multi_theme"}
+                     "SEC.heading_style","FG.full_width_only","TB.multi_theme","TB.layout_density"}
             rows = {x["id"]: x for x in data["checks"]}
             assert len(rows.keys() - added) == 60 and data["summary"]["high"] > 0
             assert all(rows[k]["priority"] == "Mid" and not rows[k]["blocks_gate"] for k in added)
+            layout = rows["TB.layout_density"]
+            assert layout["status"] == IMPROVE and "first p.3 (Δ+4)" in layout["where"]
+            table, = data["raw_metrics"]["table_layout"]
+            assert table["page"] == 7 and table["numbers"] == 12 and "Table 1" in table["quote"]
+            assert table["columns"] == "single" and 0 < table["ink_pct"] < 100
+            assert table["reference"]["ink_pct"]["n"] == sum(map(len, stats["table_layout"].values())) - 1
+            assert layout["where"] in md.read_text()
             assert "16 marked notes" in rows["SEC.footnotes"]["value_and_range"]
             assert "9 distinct works" in rows["SEC.rw_distinct_cites"]["value_and_range"]
             assert "115 words" in rows["SEC.conclusion"]["value_and_range"]
@@ -1907,7 +1914,69 @@ def test_section_and_framing_rules():
         assert all(x["status"] == GOOD for x in list(framing_checks(paper, table_ref))[:2])
 
 
+def test_table_layout_density():
+    import pymupdf as pm
+    from paper_lint.pdf_parser import find_table_and_figure_regions
+    from paper_lint.checks import GOOD, IMPROVE, table_layout_check
+    from paper_lint.layout import collect_mentions
+
+    mentions = {}
+    collect_mentions(mentions, 3, "See Ta- bles 1–3, 5 and 7 for scores.")
+    collect_mentions(mentions, 6, "See Table 2.")
+    assert set(mentions) == {("table", str(i)) for i in (1, 2, 3, 5, 7)}
+    assert mentions["table", "2"] == (3, "See Tables 1–3, 5 and 7 for scores.")
+
+    with pm.open() as doc:
+        page = doc.new_page(width=612, height=792)
+        page.insert_text((75, 100), "Table 1: Scores", fontsize=10)
+        for x, name, value in [(80, "Method", "Baseline"), (180, "Score", "1.3")]:
+            page.insert_text((x, 120), name, fontsize=9)
+            page.insert_text((x, 143), value, fontsize=9)
+        for y in (124, 126, 153):
+            page.draw_line((75, y), (291, y))
+        for y in (180, 251):
+            page.draw_line((95, y), (282, y))
+        page.insert_text((75, 270), "Figure 1: Plot", fontsize=10)
+        table, = find_table_and_figure_regions(page, 10, True)[2]
+        assert "Method Score" in table.header_text and table.number_count == 1
+        assert table.bbox[1] < 120 and table.bbox[3] == 153
+
+    # Exercise the actual two-column and single-column PDFs if installed.
+    for suffix, page, two, num, top, bottom in [
+        ("icml2023_44d8281512", 7, True, "3", 119, 481),
+        ("neurips2022_spotlight_d1f0994a", 10, False, "2", 95, 248),
+        ("acl2023_7f18b86976", 7, True, "3", 70, 129),
+        ("neurips2022_spotlight_78fd3495", 7, False, "1", 521, 538),
+        ("iclr2023_923424a492", 7, False, "8", 117, 218),
+        ("iclr2021_oral_50d95850", 9, False, "2", 158, 708),
+    ]:
+        path = ROOT / "data/corpus_pdfs" / (suffix + ".pdf")
+        if path.exists():
+            with pm.open(path) as doc:
+                tables = find_table_and_figure_regions(doc[page - 1], 11 if suffix.startswith("acl") else 10, two)[2]
+                box = next(t.bbox for t in tables if t.caption_num == num)
+                assert abs(box[1] - top) < 2 and abs(box[3] - bottom) < 2, (suffix, box)
+
+    reference = {"other": [dict(height_pct=i, area_pct=i, ink_pct=i) for i in range(101)]}
+    sample = dict(number="1", page=2, first_page=3, offset=-1, quote="See Table 1.",
+                  height_pct=10, width_pct=45, area_pct=5, ink_pct=99, columns="single", numbers=0)
+    reference["self"] = [sample] * 3
+    for changes, status in [
+        ({}, GOOD), (dict(first_page=None, offset=None, quote=""), GOOD),
+        (dict(offset=-2, first_page=4), IMPROVE), (dict(offset=2, first_page=1, page=3), IMPROVE),
+        (dict(height_pct=96, area_pct=95, ink_pct=95), GOOD),
+        (dict(height_pct=96, area_pct=96, ink_pct=10), IMPROVE),
+        (dict(area_pct=75), GOOD), (dict(area_pct=76), IMPROVE),
+    ]:
+        t = dict(sample, **changes)
+        check = table_layout_check([t], reference, "self")
+        assert check["status"] == status and check["priority"] == "Mid" and not check["blocks_gate"]
+        assert t["reference"]["area_pct"]["n"] == 101
+        assert "0 numbers" in check["where"] and "ink" in check["where"]
+
+
 if __name__ == "__main__":
+    test_table_layout_density()
     test_section_and_framing_rules()
     test_v13_tail_policy()
     test_review_scope()

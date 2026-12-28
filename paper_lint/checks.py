@@ -74,6 +74,7 @@ ADVICE = {
     "LEX.abstract_framing": "Keep the comparison that best explains the contribution.",
     "SEC.heading_style": "Use Conclusion if the section only summarizes the work.",
     "FG.full_width_only": "Check whether a simpler figure remains legible in one column.",
+    "TB.layout_density": "Check placement and inspect the original table at print size, including shading.",
     "TB.multi_theme": "Consider separate tables if the panels answer different questions.",
     "TERM.label_consistency": "Use one label if both refer to the same measurement.",
     "numbers": "State what the values compare and keep the relevant denominator nearby.",
@@ -262,6 +263,10 @@ def findings(result, paper):
     fig = result["figlint"]
     for x in result["zlab"]["findings"] + ts["evidence"].get("degenerate_prose_flags", []):
         if x["rule"] == "FG.4" and any(
+            x["search"] == f"Table {t['number']}" for t in result["raw_metrics"].get("table_layout", [])
+        ):
+            continue
+        if x["rule"] == "FG.4" and any(
             y["rule"] == "LY.float_rhythm"
             and y["tier"] == "WARN"
             and any(f["id"] == x["search"] and (f["distance"] or 0) >= 2 for f in y["floats"])
@@ -431,7 +436,13 @@ def collect(result, paper, refs, venue, tex=None):
         checks.extend(section_checks(values, evidence, refs[ts["slice"]]))
         checks.extend(framing_checks(paper, refs["local"]["table_performance"]))
     if paper.parse_integrity_ok and "figure" in result["pillars_enabled"]:
+        from .table_layout import measure_tables
+
         checks.extend(visual_checks(paper))
+        tables = measure_tables(paper)
+        if tables:
+            checks.append(table_layout_check(tables, refs["table_layout"], result["paper"]["sha256"]))
+            result["raw_metrics"]["table_layout"] = tables
     if refs and paper.parse_integrity_ok and {"figure", "writing"}.intersection(result["pillars_enabled"]):
         checks.extend(local_checks(paper, result, refs, venue))
     checks.extend(fixed_checks(result, paper))
@@ -560,6 +571,24 @@ def framing_checks(paper, table_ref):
             " · ".join(combined) or "Main headings",
             "Review Conclusion and Discussion in either order (6/149 overall, 1/34 NLP)",
         )
+
+
+def table_layout_check(tables, reference, digest):
+    from .table_layout import compare_tables, describe_table
+
+    compare_tables(tables, reference, digest)
+    count = sum(bool(t["reasons"]) for t in tables)
+    n = tables[0]["reference"]["ink_pct"]["n"]
+    return check(
+        "TB.layout_density",
+        "Table placement and density",
+        IMPROVE if count else GOOD,
+        f"{count}/{len(tables)} to inspect · {n} reference tables",
+        "Page turns can separate a claim from its evidence. A large, dark table can be hard to scan.",
+        "\n".join(map(describe_table, tables)),
+        "Review |Δ| ≥2 pages (table − first body mention), height and area both >P95, "
+        "or ink >P95 with area >P75. Sizes relative to the text block.",
+    )
 
 
 def visual_checks(paper):

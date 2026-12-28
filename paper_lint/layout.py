@@ -17,9 +17,7 @@ def tails(p):
     return bool(p.n_lines > 1 and TAIL.fullmatch(p.last_line_text.strip())), count
 
 
-def float_rows(paper, body):
-    if not paper.is_two_col:
-        return []
+def first_mentions(body):
     mentions = {}
     for p in body:
         chunks = [(p.page_start, p.text)]
@@ -30,6 +28,13 @@ def float_rows(paper, body):
             ]
         for page, raw in chunks:
             collect_mentions(mentions, page, raw)
+    return mentions
+
+
+def float_rows(paper, body):
+    if not paper.is_two_col:
+        return []
+    mentions = first_mentions(body)
     regions = {
         (k, r.caption_num, r.page): r.bbox
         for k, items in (("figure", paper.figure_regions), ("table", paper.tables))
@@ -40,7 +45,7 @@ def float_rows(paper, body):
         if c.zone != "main_core" or c.kind not in ("figure", "table"):
             continue
         b = regions.get((c.kind, c.num, c.page), c.bbox)
-        first = mentions.get((c.kind, c.num))
+        first, _ = mentions.get((c.kind, c.num), (None, ""))
         rows.append(
             dict(
                 id=f"{c.kind.title()} {c.num}",
@@ -165,7 +170,10 @@ def layout_findings(paper, words, refs, active, project=None):
         for f in floats:
             if f["distance"] is not None:
                 f["reference"] = distribution(f["distance"], refs["distance"])
-        warning = any((f["distance"] or 0) >= 2 for f in floats) or (
+        # The per-table check owns distance for tables it could measure.
+        measured = {f"Table {t.caption_num}" for t in paper.tables
+                    if t.zone == "main_core" and "figure" in active}
+        warning = any((f["distance"] or 0) >= 2 for f in floats if f["id"] not in measured) or (
             len(floats) >= 4 and values["full"] >= np.percentile(refs["full"], 95)
         )
         emit(
@@ -174,7 +182,8 @@ def layout_findings(paper, words, refs, active, project=None):
             {k: values[k] for k in ("full", "top")},
             refs,
             "two-column",
-            "Distance ≥2 pages or full-width share ≥P95 with ≥4 floats",
+            "Distance ≥2 pages" + (" (measured tables reported separately)" if measured else "")
+            + " or full-width share ≥P95 with ≥4 floats",
             "Distant figures force page turns and frequent full-width figures interrupt both columns.",
             ", ".join(
                 f"{f['id']} p.{f['page']} first {f['first'] or 'unknown'} gap {f['distance'] if f['distance'] is not None else 'unknown'}"
@@ -207,10 +216,24 @@ def layout_findings(paper, words, refs, active, project=None):
 
 
 def collect_mentions(mentions, page, raw):
-    text = re.sub(r"(?<=\w)-\s+(?=\w)", "", raw)
+    text = re.sub(r"(?<=\w)-\s+(?=[a-zA-Z])", "", raw)
     for m in re.finditer(
-        r"\b(Fig(?:ures?|s?\.)|Tab(?:les?|s?\.))\s*(\d+(?:(?:,\s*(?:and\s+)?|\s+and\s+)\d+)*)", text, re.I
+        r"\b(Fig(?:ures?|s?\.)|Tab(?:les?|s?\.))\s*(\d+)[a-z]?\b"
+        r"((?:\s*(?:,\s*(?:and\s+)?|and\s+|&\s*|[–-]\s*)\d+[a-z]?\b)*)", text, re.I
     ):
         kind = "figure" if m[1][0].lower() == "f" else "table"
-        for num in re.findall(r"\d+", m[2]):
-            mentions.setdefault((kind, num), page)
+        start, end = max(0, m.start() - 32), m.end() + 42
+        if start:
+            start = text.find(" ", start, m.start()) + 1 or start
+        if end < len(text):
+            end = max(m.end(), text.rfind(" ", m.end(), end))
+        quote = text[start:end].strip()
+        previous = int(m[2])
+        mentions.setdefault((kind, m[2]), (page, quote))
+        for part in re.finditer(r"([–-]?)\s*(\d+)", m[3]):
+            last = int(part[2])
+            if part[1] and 0 < last - previous < 12:
+                for n in range(previous + 1, last):
+                    mentions.setdefault((kind, str(n)), (page, quote))
+            mentions.setdefault((kind, part[2]), (page, quote))
+            previous = last

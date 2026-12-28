@@ -21,6 +21,7 @@ import dataclasses
 import math
 import re
 from pathlib import Path
+from statistics import median
 from typing import Any
 
 import pymupdf
@@ -201,6 +202,7 @@ class TableItem:
     all_text_cells: list[str] = dataclasses.field(default_factory=list)
     row_labels: list[str] = dataclasses.field(default_factory=list)
     numeric_values: list[str] = dataclasses.field(default_factory=list)
+    number_count: int = 0
 
 
 @dataclasses.dataclass
@@ -243,6 +245,7 @@ class ParsedPaper:
     main_core_end_page_lines: int = 0
     ref_numbers: set[int] = dataclasses.field(default_factory=set)
     dropped_small_prose_words: int = 0
+    text_frame: tuple[float, float] | None = None
 
 
 def is_mono_span(span: dict) -> bool:
@@ -867,7 +870,7 @@ def find_table_and_figure_regions(
             if oc is tc:
                 continue
             ox0, oy0, ox1, oy1 = oc.bbox
-            if ox1 > tx0 + 10 and ox0 < tx1 - 10:
+            if ox1 > cx0 and ox0 < cx1:
                 if oy1 <= cy0 + 2:
                     upper_cap_y = max(upper_cap_y, oy1 + 2.0)
                 elif oy0 >= cy1 - 2:
@@ -897,34 +900,55 @@ def find_table_and_figure_regions(
             and r.x0 < cx1 and r.x1 > cx0
             and not any(r.x1 > ut.x0 and r.x0 < ut.x1 and r.y1 >= ut.y0 and r.y0 <= ut.y1 for ut in used_table_rects)
         ]
-        cand_above = [r for r in avail_rules if r.y1 <= cy0 + 8 and r.y0 >= max(upper_cap_y, cy0 - 380) and r.x1 > tx0 + 20 and r.x0 < tx1 - 20]
-        cand_below = [r for r in avail_rules if r.y0 >= cy1 - 8 and r.y1 <= min(lower_cap_y, cy1 + 380) and r.x1 > tx0 + 20 and r.x0 < tx1 - 20]
+        cand_above = [r for r in avail_rules if r.y1 <= cy0 + 8 and r.y0 >= upper_cap_y and r.x1 > tx0 + 20 and r.x0 < tx1 - 20]
+        cand_below = [r for r in avail_rules if r.y0 >= cy1 - 8 and r.y1 <= lower_cap_y and r.x1 > tx0 + 20 and r.x0 < tx1 - 20]
 
-        chosen_rules = []
+        def distance(rule):
+            return min(abs(rule.y1 - cy0), abs(rule.y0 - cy1))
+
+        # A pair of closely spaced rules is only one grid boundary.
         for candidates in (cand_above, cand_below):
             if len(candidates) < 2:
                 continue
-            def distance(rule):
-                return min(abs(rule.y1 - cy0), abs(rule.y0 - cy1))
-
             anchor = min(candidates, key=distance)
             if distance(anchor) >= 45:
                 continue
-            aligned = [r for r in candidates if min(r.x1, anchor.x1) - max(r.x0, anchor.x0) >= 0.70 * max(r.width, anchor.width)]
-            if len(aligned) >= 2:
-                chosen_rules = aligned
+            # Axis lines of a neighboring plot can overlap most of the table
+            # without matching its outer edges.
+            aligned = [r for r in candidates if abs(r.x0 - anchor.x0) < body_sz
+                       and abs(r.x1 - anchor.x1) < body_sz]
+            if max(r.y1 for r in aligned) - min(r.y0 for r in aligned) > body_sz / 2:
                 break
+        else:
+            aligned = []
 
-        if len(chosen_rules) >= 2:
-            ty0 = min(r.y0 for r in chosen_rules) - 4
-            ty1 = max(r.y1 for r in chosen_rules) + 4
-            rx0 = min(r.x0 for r in chosen_rules) - 4
-            rx1 = max(r.x1 for r in chosen_rules) + 4
-            trect = pymupdf.Rect(rx0, ty0, rx1, ty1)
-            if trect.height <= 560:
-                used_table_rects.append(trect)
-                exclude_rects.append(trect)
-                t_item = _analyze_table_region(page, trect, tc.num, W, H, drawings, page_td=td)
+        if aligned:
+            grid = pymupdf.Rect(min(r.x0 for r in aligned), min(r.y0 for r in aligned),
+                                max(r.x1 for r in aligned), max(r.y1 for r in aligned))
+            # A missing outer rule leaves cell rows immediately outside the
+            # grid. Require horizontally separated cells on the same baseline.
+            bands = collections.defaultdict(list)
+            for bi in blocks_info:
+                if CAPTION_START_RE.match(bi["text"]):
+                    continue
+                for line in bi["span_lines"]:
+                    for span in line:
+                        x, y, u, v = span["bbox"]
+                        if (grid.x0 - 1 <= x < u <= grid.x1 + 1 and upper_cap_y <= (y + v) / 2 <= lower_cap_y
+                                and not cy0 <= (y + v) / 2 <= cy1 and not grid.y0 <= (y + v) / 2 <= grid.y1):
+                            bands[round(span["origin"][1])].append((x, y, u, v))
+            for cells in sorted(bands.values(), key=lambda row: max(grid.y0 - row[0][3], row[0][1] - grid.y1)):
+                cells.sort()
+                if not any(b[0] - a[2] > body_sz / 2 for a, b in zip(cells, cells[1:])):
+                    continue
+                top, bottom = min(c[1] for c in cells), max(c[3] for c in cells)
+                if max(grid.y0 - bottom, top - grid.y1) < body_sz / 2:
+                    grid.y0 = min(top, grid.y0)
+                    grid.y1 = max(bottom, grid.y1)
+            if grid.height <= 560:
+                used_table_rects.append(grid)
+                exclude_rects.append(grid + (-4, -4, 4, 4))
+                t_item = _analyze_table_region(page, grid, tc.num, W, H, drawings, page_td=td)
                 tables.append(t_item)
         else:
             # Borderless / narrow-rule fallback: find contiguous tabular block adjacent to caption (never swallowing References!)
@@ -944,13 +968,14 @@ def find_table_and_figure_regions(
                     [(dist, bi) for sd, dist, bi in cand_blocks if sd == side],
                     key=lambda x: x[0],
                 )
-                # Keep contiguous compact/numeric blocks near caption; break on large vertical gap (>2.6x body_sz)
+                # A plot above its caption may start before the next prose block.
+                adjacent_plot = side == "below" and any(c.bbox[1] == lower_cap_y + 2 for c in fig_caps)
                 tab_b = []
                 prev_edge = cy1 if side == "below" else cy0
-                max_gap = max(26.0, body_sz * 2.6)
                 for _, bi in sb_ordered:
                     br = bi["rect"]
                     gap = (br.y0 - prev_edge) if side == "below" else (prev_edge - br.y1)
+                    max_gap = 1.2 * body_sz if tab_b and adjacent_plot else max(26.0, body_sz * 2.6)
                     if (gap > max_gap or bi["size"] > body_sz + 0.3 or body_block(bi)
                             or CAPTION_START_RE.match(bi["text"])):
                         break
@@ -1287,6 +1312,8 @@ def _analyze_table_region(
         all_text_cells=all_text_cells,
         row_labels=row_labels,
         numeric_values=num_vals,
+        number_count=sum(len(re.findall(r"(?<![\w.])(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?", c["text"]))
+                         for row in row_cells for c in row),
     )
 
 
@@ -1906,7 +1933,17 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
                 "quote": f"{cap.kind.title()} {cap.num}",
             })
 
+    # Estimate the printed text block from long body lines across pages.
+    prose = [l for l in all_lines if l.page <= main_core_end_page and abs(l.dom_size - body_sz) < 0.55
+             and len(l.text) >= 30 and l.x1 - l.x0 > 0.26 * W and 35 < l.y0 < l.y1 < H - 34]
+    left = [l.x0 for l in prose if l.x0 < 0.24 * W]
+    right = [l.x1 for l in prose if l.x1 > 0.76 * W]
+    frame = None
+    if left and right:
+        frame = median(right) - median(left), max(l.y1 for l in prose) - min(l.y0 for l in prose)
+
     return ParsedPaper(
+        text_frame=frame,
         path=str(pdf_path),
         n_pages=n_pages_total,
         page_width=W,

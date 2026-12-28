@@ -62,6 +62,8 @@ The fixed 2020–2022 comparison tracks six literal terms in prose excluding hea
 
 For two-column PDFs with at least two main figures, the width estimate uses the ink above each caption relative to the text block. Table focus checks percentages, time, currency, length or scale, counts and scores, plus changes in header bands. Crop errors and text in data cells can affect both checks. Label comparisons include appendix material and show only concrete matches between a header and its caption or between labels with the same point budget.
 
+Each detected main table shows its page minus the page of its first mention in body prose, a short excerpt, width, height, area, ink and number count. Dimensions are relative to the estimated text block. Ink includes shading and counts grayscale pixels below 185 at 144 dpi. Percentiles use main tables from the 149 ML/NLP papers, excluding all tables from the input PDF if present. The hint covers a gap of at least two pages in either direction, height and area both above P95, or ink above P95 with area above P75. A missing mention or a one-page lead alone does not trigger it. Check the PDF when captions, borders or scanned text are difficult to extract.
+
 ## Local language checks
 
 Every run includes spaCy, including runs narrowed with `--only`. The installer fetches the pinned `en_core_web_sm` 3.8.0 wheel from the official spaCy model release. An offline install needs the dependencies and model wheel in the installer cache. If the model is missing, the command exits 2 with instructions to restore it using `python -m spacy download en_core_web_sm`.
