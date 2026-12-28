@@ -142,14 +142,14 @@ def test_bigram_novelty_and_word_lm_zero_blacklist():
     assert s_odd["word_lm_h2"] > s_fam["word_lm_h2"], f"Expected higher H2 for unexpected transitions: {s_odd} vs {s_fam}"
     assert math.isnan(s_gib["word_lm_h2"]), f"OOV gibberish must NOT get artificially low H2: {s_gib}"
 
-    # Pure two-sided [P5, P95] + 3-tier EXTREME / FAIL / WARN check
+    # Check independent two-sided reference bands, including the far lower tail.
     arr = list(range(1, 101))
     mock_ref = {"all": {"paren_char_share_pct": {"n": 100, "min": 1.0, "p5": 5.95, "p10": 10.9, "p25": 25.75, "p50": 50.5, "p75": 75.25, "p90": 90.1, "p95": 95.05, "max": 100.0, "sorted_values": arr}}}
     r_low_ext = compare_against_reference({"paren_char_share_pct": 0.5}, mock_ref)[0]
     r_low_warn = compare_against_reference({"paren_char_share_pct": 7.5}, mock_ref)[0]
     r_ok = compare_against_reference({"paren_char_share_pct": 50.0}, mock_ref)[0]
     r_hi_fail = compare_against_reference({"paren_char_share_pct": 97.0}, mock_ref)[0]
-    assert r_low_ext["status"] == "FAIL" and r_low_ext["side"] == "LOW" and r_low_ext["is_extreme"]
+    assert r_low_ext["status"] == "FAIL" and r_low_ext["side"] == "LOW" and r_low_ext["value"] <= r_low_ext["p2"]
     assert r_low_warn["status"] == "WARN" and r_low_warn["side"] == "LOW"
     assert r_ok["status"] == "PASS"
     assert r_hi_fail["status"] == "FAIL" and r_hi_fail["side"] == "HIGH"
@@ -1045,7 +1045,8 @@ def test_r9_reference_and_missing_data():
                         (ref["p95"] + .0001, "FAIL"), (ref["p98"], "FAIL")]:
         row = compare_against_reference({key: val}, stats, "acl_award")[0]
         assert row["status"] == status and row["value"] == val
-        assert row["is_extreme"] == (val <= ref["p2"] or val >= ref["p98"])
+        assert (row["p2"], row["p98"]) == (ref["p2"], ref["p98"])
+        assert "is_extreme" not in row and "tier" not in row
 
     table_pdf = ROOT / "data/corpus_pdfs/neurips2020_oral_a9afc924.pdf"
     if table_pdf.exists():
@@ -1497,6 +1498,10 @@ def test_v12_diagnostic_scope():
             os.utime(root / "main.pdf", (tex_time, tex_time))
             data, md = run("figure", 0)
             rows = [x for x in data["raw_findings"] if "chart.pdf" in x.get("location", "")]
+            figure, = data["figlint"]["figures"]
+            assert not figure["blocks_gate"] and figure["status"] == "OK"
+            assert "n_outside" not in figure and "main_fail" not in data["figlint"]["counts"]
+            assert not any(x["id"] == "FG.style" for x in data["checks"])
             flag = next(x for x in rows if x["rule"] == "FG.raster_wrapped")
             tier = "INFO" if appendix else "FAIL"
             assert flag["severity"] == tier
@@ -1533,7 +1538,7 @@ def test_review_scope():
             report = json.loads(out.read_text())
             stats = json.loads((ROOT / "paper_lint/data/ref_stats.json").read_text())
             row, = compare_against_reference({key: report["raw_metrics"][key]}, stats, scope)
-            assert row["value"] == 0 and row["status"] == "PASS" and not row["is_extreme"]
+            assert row["value"] == 0 and row["status"] == "PASS" and row["side"] == "OK" and "is_extreme" not in row
             assert_flat(report)
             assert not any(x["blocks_gate"] for x in report["checks"])
 
@@ -1587,7 +1592,9 @@ def test_v13_feature_status():
             run = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=45)
             report = json.loads(output.read_text())
             assert_flat(report)
-            assert sum(x["is_extreme"] for x in report["text_stats"]["comparisons"]) > 9
+            # Even a paper beyond the former tail-count cap must pass strict.
+            assert sum(x["status"] == "FAIL" and (x["value"] <= x["p2"] or x["value"] >= x["p98"])
+                       for x in report["text_stats"]["comparisons"]) > 9
             assert run.returncode == 0 and not any(x["blocks_gate"] for x in report["checks"]), run
             assert "n=149" in md.read_text() and "Verdict" not in md.read_text()
             run = subprocess.run(cmd + ["--page-limit", "1"], cwd=ROOT, capture_output=True, text=True, timeout=45)
@@ -1605,7 +1612,7 @@ def test_v13_tail_policy():
     assert {"sent_num_burst_rate", "sent_concept_overload_pct", "contrastive_frame_per_1000w"} <= UPPER_ONLY
     for key in UPPER_ONLY:
         low, = compare_against_reference({key: 0}, stats)
-        assert low["status"] in {"PASS", "INFO"} and not low["is_extreme"], key
+        assert low["status"] in {"PASS", "INFO"} and low["side"] == "OK" and "is_extreme" not in low, key
     if pdf.exists():
         paper = parse_paper_pdf(pdf)
         assert paper.is_two_col

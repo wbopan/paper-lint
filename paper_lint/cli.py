@@ -247,9 +247,6 @@ def lint_paper(
             "counts": {
                 "total": 0,
                 "main_total": 0,
-                "main_fail": 0,
-                "main_warn": 0,
-                "main_pass": 0,
                 "missing": 0,
                 "error": 0,
                 "appendix": 0,

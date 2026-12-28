@@ -247,7 +247,7 @@ def compare_against_reference(
     ref_stats: dict[str, Any],
     group_key: str = "all",
 ) -> list[dict[str, Any]]:
-    """Score each metric via pure 2020–2023 two-sided distributional fidelity (3 tiers: EXTREME / FAIL / WARN)."""
+    """Compare each measurement independently with its reference quantiles."""
     dist_map = ref_stats.get(group_key, ref_stats.get("all", {}))
     rows = []
     for key, group, label, mode in METRIC_SPECS:
@@ -279,7 +279,6 @@ def compare_against_reference(
 
         status = "PASS"
         side = "OK"
-        is_extreme = False
 
         # Midrank is descriptive only. Gate on the same interpolated
         # thresholds as the report, including ties at the boundaries.
@@ -292,10 +291,8 @@ def compare_against_reference(
         elif mode == "fidelity":
             if key not in UPPER_ONLY and not zero_inflated and fval < p5:
                 status, side = "FAIL", "LOW"
-                is_extreme = fval <= p2
             elif fval > p95:
                 status, side = "FAIL", "HIGH"
-                is_extreme = fval >= p98
             elif key not in UPPER_ONLY and not zero_inflated and fval < p10:
                 status, side = "WARN", "LOW"
             elif fval > p90:
@@ -308,7 +305,6 @@ def compare_against_reference(
             "mode": mode,
             "zero_inflated": zero_inflated,
             "side": side,
-            "is_extreme": is_extreme,
             "value": fval,
             "p2": p2, "p98": p98,
             "ref_n": int(ref.get("n", 0)),
@@ -319,11 +315,10 @@ def compare_against_reference(
             "max": round(ref_max, 4),
             "percentile": pct,
             "reference": {"p5":p5, "p50":p50, "p95":p95},
-            "tier": "EXTREME" if is_extreme else status,
             "slice": group_key,
             "criterion": ("Descriptive only" if mode=="info" else
-                          "FAIL >P95, WARN >P90, extreme at P98" if key in UPPER_ONLY or zero_inflated else
-                          "FAIL outside P5–P95, WARN outer P10–P90 bands, extreme at P2/P98"),
+                          "FAIL >P95, WARN >P90" if key in UPPER_ONLY or zero_inflated else
+                          "FAIL outside P5–P95, WARN outer P10–P90 bands"),
             "why": writing_reason(key,group,side),
             "localization": label,
             "status": status,

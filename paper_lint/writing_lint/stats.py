@@ -2003,12 +2003,8 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
 
 
 # Ordered metric metadata: (key, group, label, mode)
-# mode:
-#   "fidelity" — pure pre-2022 distributional fidelity (NO subjective directional stereotypes!):
-#                interior distributions (P10>0): FAIL at <P5 or >P95 (5%+5%=10% tail), WARN at <P10 or >P90;
-#                zero-inflated distributions (P10==0): FAIL at >P90 (10% upper tail), WARN at >P75 (>0).
-#                Extreme outliers (<=P2 or >=P98, or outside [min, max] of pre-2022 corpus) are spotlighted.
-#   "info"     — observational / topic-sensitive metric (reported for inspection, never gates).
+# Fidelity metrics use P5/P95 and P10/P90, with upper tails only for
+# overloads and zero-inflated measurements. Info metrics are descriptive.
 METRIC_SPECS = [
     # A. Number load & statistical clutter
     ("abstract_words", "numbers", "Abstract length (words)", "fidelity"),

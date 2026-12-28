@@ -301,14 +301,6 @@ def findings(result, paper):
                 "message": f["error"],
                 "severity": "FAIL" if main else "INFO",
             }
-        if f.get("n_outside", 0) >= 5:
-            yield {
-                "rule": "FG.style",
-                "location": loc,
-                "message": f"{f['n_outside']} style measures outside the reference band (limit 6)",
-                "severity": ("FAIL" if f["n_outside"] >= 7 else "WARN") if main else "INFO",
-                "category": "Figure/Table",
-            }
     for x in fig["consistency_flags"]:
         if x["severity"] != "INFO":
             yield dict(x, location=x["message"], category="Figure/Table")
@@ -375,7 +367,6 @@ def fixed_checks(result, paper):
             "FG.contrast": "Rendered contrast ≥4.5:1",
             "LY.page_widow": "Review a single continuation line at the top of a page",
             "LY.dangling_cite": "Review isolated citations or parentheses",
-            "FG.style": "Review ≥5 outlying style measures",
             "FG.shadow_gradient": "Check shading or offset translucent shapes",
             "FG.raster_wrapped": "Inspect image-only artwork at print size",
             "C.3": "Review bibliographies with fewer than 35 entries",
