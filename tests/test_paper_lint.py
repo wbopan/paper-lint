@@ -1384,9 +1384,9 @@ def test_v12_parser_and_cli():
             prose = " ".join(re.findall(r"[A-Za-z]+", (ROOT / "README.md").read_text())[:390])
             page.insert_text((70, 110), textwrap.fill(prose, width=85), fontsize=10)
             doc.save(path)
-        # Make the optional module unavailable even in a developer's full environment.
+        # Missing the required parser must fail explicitly, even without any CLI switch.
         (Path(td) / "spacy.py").write_text(
-            'raise ImportError("optional dependency unavailable")'
+            'raise ImportError("required dependency unavailable")'
         )
         import os
 
@@ -1395,7 +1395,6 @@ def test_v12_parser_and_cli():
             cmd
             + [
                 str(path),
-                "--semantic",
                 "--out",
                 str(path.with_suffix(".md")),
                 "--json",
@@ -1408,11 +1407,17 @@ def test_v12_parser_and_cli():
             timeout=45,
         )
         assert (
-            result.returncode == 0
-            and "pip install 'paper-lint[semantic]'" in result.stderr
+            result.returncode == 2
+            and "python -m spacy download en_core_web_sm" in result.stderr
         ), result
         data = json.loads(path.with_suffix(".json").read_text())
         assert data["semantic"]["status"] == "UNAVAILABLE"
+        assert data["errors"] and not data["checks"] and "semantic" in data["coverage"]["pillars_error"]
+        assert "--semantic" not in subprocess.check_output(cmd + ["--help"], cwd=ROOT, text=True, timeout=30)
+        subprocess.run(cmd + [str(path), "--out", str(path.with_suffix(".md")),
+                              "--json", str(path.with_suffix(".json"))], cwd=ROOT, check=True, timeout=45)
+        data = json.loads(path.with_suffix(".json").read_text())
+        assert data["semantic"]["status"] == "OK" and "semantic" in data["coverage"]["pillars_ran"]
         assert "improve readability" in data["guidance"] and path.with_suffix(".md").read_text().startswith("> " + data["guidance"])
         assert_flat(data)
         assert "## Checks" in path.with_suffix(".md").read_text()
@@ -1655,7 +1660,9 @@ def test_v13_corpus_and_checks():
     assert len(stats["local"]["two_word_share"]) == 149
     from paper_lint.semantic_lint import read_reference
     for scope, n in meta["slice_counts"].items():
-        assert len(read_reference(scope, n)) == 5
+        assert set(read_reference(scope, n)) == {
+            "spacy_inanim_trans_pct", "spacy_verb_mattr50", "spacy_passive_pct"
+        }
     papers = json.loads((ROOT / "data/corpus_manifest.json").read_text())["papers"]
     manifest = [p for p in papers if p["venue"] not in {"OSDI","NSDI"}]
     systems = [p for p in papers if p["venue"] in {"OSDI","NSDI"}]
@@ -1678,8 +1685,15 @@ def test_v13_corpus_and_checks():
             subprocess.run(cmd + ["--strict"], cwd=ROOT, check=True, timeout=90)
             data = json.loads(out.read_text())
             assert_flat(data)
-            # The reference PDF has 55 original rows plus one measured, in-range table check.
-            assert len(data["checks"]) == 56 and data["summary"]["high"] > 0
+            # Four spaCy results are mandatory, alongside 56 text, figure and layout checks.
+            assert len(data["checks"]) == 60 and data["summary"]["high"] > 0
+            assert data["semantic"]["status"] == "OK" and not data["semantic"]["missing"]
+            assert data["semantic"]["caption_hits"] == ["Figure 8 p.9 “Action-level probability calibration plot”"]
+            assert {c["id"]: c["priority"] for c in data["checks"]
+                    if c["id"].startswith(("spacy_", "semantic_"))} == {
+                "spacy_inanim_trans_pct": "High", "spacy_verb_mattr50": "Mid",
+                "spacy_passive_pct": "Mid", "semantic_caption_noun_stack": "Mid",
+            }
             assert next(x for x in data["checks"] if x["id"] == "table_row_parens")["status"] == GOOD
             assert data["paper"]["sha256"] == hashlib.sha256(pdf.read_bytes()).hexdigest()
             assert "Layer" not in md.read_text() and "**Good**" in md.read_text()
@@ -1694,7 +1708,7 @@ def test_v13_corpus_and_checks():
             assert checks["local_phrase_burst"]["priority"] == "Mid"
             assert all(counts.get(q[1], 0) < .05 * 149 for q in data["raw_metrics"]["local_phrase_burst"])
             assert all(x["priority"] == "High" for x in checks.values() if x["title"] in HIGH_FEATURES)
-            run = subprocess.run(cmd + ["--all", "--compare-prev", str(out)], cwd=ROOT, timeout=90)
+            run = subprocess.run(cmd + ["--all", "--semantic", "--compare-prev", str(out)], cwd=ROOT, timeout=90)
             assert run.returncode == 0
             text = md.read_text()
             assert "<details>" not in text and "P15–P85" not in text and "Verdict" not in text
@@ -1752,21 +1766,20 @@ def test_v13_pdf_localization():
 
 
 def semantic_regressions():
-    from paper_lint.semantic_lint.model import nlp, selected_sentences, measure
+    from paper_lint.semantic_lint.model import nlp, measure, verb_evidence
     from paper_lint.semantic_lint.captions import caption_hits
     from paper_lint.pdf_parser import CaptionItem
     from types import SimpleNamespace
 
     sentences = [f"We compare the data from all {i} models on this task." for i in range(410)]
-    assert selected_sentences(sentences[:400]) == set(range(400))
-    def chosen(ss):
-        return {ss[i] for i in selected_sentences(ss)}
-    assert len(chosen(sentences)) == 400 and chosen(sentences) == chosen(sentences[::-1])
-    paras = [("Method", 1, sentences[:82], " ".join(sentences[:82]))]
+    paras = [("Method", 1, sentences, " ".join(sentences))]
     first = measure(paras)
-    assert first == measure(paras) and first[0]["scibert_all_verb_surp_p90"] > 0
-    from paper_lint.semantic_lint.model import verb_evidence
-    assert verb_evidence(*first)["spacy_inanim_trans_pct"] == []
+    assert first == measure(paras)
+    assert {v["i"] for v in first[1]} == set(range(410))
+    assert [v["lemma"] for v in first[1]] == ["compare"] * 410
+    assert math.isclose(first[0]["spacy_verb_mattr50"], 1 / 50, rel_tol=1e-15)
+    assert first[0]["spacy_passive_pct"] == 0
+    assert verb_evidence(first[1])["spacy_inanim_trans_pct"] == []
     acl = ROOT / "data/corpus_pdfs/acl_2022_acl_long_110.pdf"
     if acl.exists():
         paper = parse_paper_pdf(acl)
@@ -1775,14 +1788,14 @@ def semantic_regressions():
         assert len(split) >= 3 and all("PREFIXTOGRAPH" in c.semantic_text for c in split)
     text = ["The model predicts the next token from its context.",
             "We compare the measured scores across the two tasks.",
-            "The estimates converge slowly as the sample size increases."]
+            "The estimates converge slowly as the sample size increases.",
+            "The samples were collected from the same two sites."]
     metrics, verbs = measure([("Results", 1, text, " ".join(text))])
-    e = verb_evidence(metrics, verbs)
-    assert e["spacy_inanim_trans_pct"] and e["scibert_inanim_verb_surp_mean"]
+    e = verb_evidence(verbs)
+    assert e["spacy_inanim_trans_pct"] and e["spacy_passive_pct"]
     assert all(v["inanim"] and v["trans"] for v in e["spacy_inanim_trans_pct"])
-    assert all(v["inanim"] and "surp" in v for v in e["scibert_inanim_verb_surp_mean"])
-    assert all(v["surp"] > 8 for v in e["scibert_all_verb_hi8_pct"])
-    assert all(v["surp"] >= metrics["scibert_all_verb_surp_p90"] for v in e["scibert_all_verb_surp_p90"])
+    assert all(v["passive"] and v["s"] == text[-1] for v in e["spacy_passive_pct"])
+    assert metrics["spacy_passive_pct"] == 100 / len(verbs)
     assert len(e["spacy_verb_mattr50"]) == 2
     caps = [CaptionItem(kind, "4", "main_core", 2, "Startup rule-following pilot.", (1,1,2,2))
             for kind in ("figure","table")]
@@ -1795,8 +1808,7 @@ if __name__ == "__main__":
     test_review_scope()
     test_v13_corpus_and_checks()
     test_v13_pdf_localization()
-    if "--semantic" in sys.argv:
-        semantic_regressions()
+    semantic_regressions()
     test_v12_diagnostic_scope()
     test_v13_feature_status()
     test_v12_layout_and_figure_diagnostics()

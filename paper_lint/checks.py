@@ -61,7 +61,7 @@ HIGH_FEATURES = {
     "Concepts per sentence", "Figure and table captions", "Table values repeated in prose",
 }
 HIGH_IDS = {"FG.contrast", "FG.font_size", "FG.text_overload",
-            "scibert_inanim_verb_surp_mean", "spacy_inanim_trans_pct"}
+            "spacy_inanim_trans_pct"}
 
 ADVICE = {
     "numbers": "State what the values compare and keep the relevant denominator nearby.",
@@ -94,6 +94,8 @@ ADVICE = {
     "naming_two_word_share": "Check that similar names identify distinct concepts.",
     "naming_rarest_labels": "Define unfamiliar names when first introduced.",
     "local_phrase_burst": "Read both examples and check for redundant transitions.",
+    "spacy_passive_pct": "Name the actor where the distinction matters.",
+    "spacy_verb_mattr50": "Use consistent verbs for the same operation.",
     "semantic_caption_noun_stack": "Spell out how the modifiers relate to the head noun.",
     "table_row_parens": "Consider moving a long qualification into a table note.",
     "AP.4": "Check the target label and rebuild the document.",
@@ -108,7 +110,7 @@ ADVICE = {
 def check(key, title, status, value, why, where, criterion, *, hard=False, group=""):
     suggestion = ADVICE.get(key) or ADVICE.get(title) or ADVICE.get(group)
     if not suggestion:
-        if key.startswith(("scibert_", "spacy_")):
+        if key.startswith("spacy_"):
             suggestion = "Check the subject and verb together in the cited sentence."
         elif key.startswith(("FG.", "LY.")):
             suggestion = "Inspect the marked area at the final page size."
@@ -389,9 +391,7 @@ def semantic_checks(sem):
         "Review stacks of ≥4 components",
     )
     titles = {
-        "scibert_all_verb_surp_p90": "Least predictable verbs",
-        "scibert_all_verb_hi8_pct": "Share of unexpected verbs",
-        "scibert_inanim_verb_surp_mean": "Verb choice for non-person subjects",
+        "spacy_passive_pct": "Passive verbs",
         "spacy_verb_mattr50": "Verb variety",
         "spacy_inanim_trans_pct": "Transitive verbs with non-person subjects",
     }

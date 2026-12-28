@@ -117,7 +117,6 @@ def lint_paper(
     base_url: str | None = None,
     skip_figlint: bool = False,
     prev_json: str | None = None,
-    semantic: bool = False,
     page_limit: int | None = None,
     venue: str | None = None,
 ) -> dict[str, Any]:
@@ -270,19 +269,21 @@ def lint_paper(
         layout = layout_findings(parsed, words, ref_stats["layout"], active, tex_proj)
 
     semantic_result = None
-    if semantic and parsed.parse_integrity_ok and ref_stats:
+    if parsed.parse_integrity_ok and ref_stats:
         from .semantic_lint import read_reference, run
 
         refs = read_reference(ref_slice, ref_stats["meta"]["slice_counts"][ref_slice])
         try:
             semantic_result = run(parsed, ref_slice, refs)
-        except (ImportError, OSError, ValueError, RuntimeError, KeyError) as exc:
+            pillars_ran.append("semantic")
+        except (ImportError, OSError) as exc:
+            pillars_error.append("semantic")
             semantic_result = {
                 "status": "UNAVAILABLE",
                 "error": (
-                    "Optional diagnostics unavailable. Run pip install 'paper-lint[semantic]' "
-                    "and install en_core_web_sm and the cached SciBERT files described in README. "
-                    f"({exc})"
+                    "Required spaCy English pipeline unavailable. Reinstall paper-lint with its "
+                    "dependencies or run python -m spacy download en_core_web_sm "
+                    f"to restore the model ({exc})."
                 ),
             }
 
@@ -293,7 +294,7 @@ def lint_paper(
 
     coverage = {
         "source_mode": "full_project" if tex_proj else "pdf_only",
-        "pillars_requested": sorted(active) + (["llm"] if enable_llm else []),
+        "pillars_requested": sorted(active) + ["semantic"] + (["llm"] if enable_llm else []),
         "pillars_ran": pillars_ran + (["llm"] if (llm_res and llm_res.get("status") != "ERROR") else []),
         "pillars_skipped": pillars_skipped,
         "pillars_error": pillars_error + (["llm"] if (llm_res and llm_res.get("status") == "ERROR") else []),
@@ -330,7 +331,7 @@ def lint_paper(
         )
     coverage["notes"] = list(fig_res.get("pdf_reconciliation_warnings", []))
     if semantic_result and semantic_result.get("error"):
-        coverage["notes"].append(semantic_result["error"])
+        errors.append(semantic_result["error"])
     if semantic_result and semantic_result["status"] == "OK":
         ts_block["metrics"].update({x["key"]: x["value"] for x in semantic_result["comparisons"]})
     if llm_res and llm_res["status"] != "OK":
@@ -359,7 +360,7 @@ def lint_paper(
             "n_references": parsed.n_references,
             "parse_warnings": parsed.parse_warnings,
         },
-        "pillars_enabled": sorted(active),
+        "pillars_enabled": sorted(active) + ["semantic"],
         "figlint": fig_res,
         "zlab": zlab_res,
         "text_stats": ts_block,
@@ -384,12 +385,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--all", action="store_true", help="Compatibility flag. All checks are always visible.")
     ap.add_argument("--page-limit", type=int, help="Enforce the specified last page of main text")
     ap.add_argument("--venue", choices=ML + NLP, help="Compare printed type with this venue")
-    ap.add_argument("--semantic", action="store_true", help="Optional local spaCy/SciBERT diagnostics")
+    ap.add_argument("--semantic", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("target", help="Paper directory (containing main.pdf/main.tex) or compiled PDF path")
     ap.add_argument("--name", help="Display name for the paper in reports")
     ap.add_argument("--tex", help="Explicit path to root .tex file")
     ap.add_argument("--bib", help="Explicit path to .bib file")
-    ap.add_argument("--only", help="Comma-separated subset of offline pillars: figure,writing,zlab")
+    ap.add_argument("--only", help="Choose figure,writing,zlab checks. Local spaCy checks always run.")
     ap.add_argument(
         "--slice",
         default="all",
@@ -434,7 +435,6 @@ def main(argv: list[str] | None = None) -> int:
             name_override=args.name,
             pillars=pillars,
             enable_llm=args.llm,
-            semantic=args.semantic,
             page_limit=args.page_limit,
             venue=args.venue,
             llm_models=models,
@@ -455,8 +455,6 @@ def main(argv: list[str] | None = None) -> int:
             "text_stats": {"error": str(e)},
         }
 
-    if (res.get("semantic") or {}).get("error"):
-        print(res["semantic"]["error"], file=sys.stderr)
     if args.out or args.out_json:
         if args.out:
             write_reports(res, Path(args.out), Path(args.out_json) if args.out_json else None, args.all)

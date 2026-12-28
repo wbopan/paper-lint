@@ -2,7 +2,7 @@
 
 > Use these diagnostics to improve readability and presentation. Avoid edits made only to change a number, and tell the user when a warning does not fit the paper.
 
-Run locally on a compiled PDF or a paper directory. A directory with the root LaTeX file, bibliography and figure sources enables source locations, citation checks and individual graphic audits. A PDF alone supports text, layout and printed figure checks. The default installation needs no model weights, API keys or network access at runtime.
+Run locally on a compiled PDF or a paper directory. A directory with the root LaTeX file, bibliography and figure sources enables source locations, citation checks and individual graphic audits. A PDF alone supports text, layout and printed figure checks. Installation includes spaCy and its small English pipeline. Default checks run locally without API keys or network access.
 
 ```bash
 uv venv
@@ -18,7 +18,7 @@ Use `--tex` and `--bib` to select files explicitly. Use `--only writing,zlab`, `
 
 ## Reading a report
 
-The summary counts **High Priority** and **Mid Priority** findings, then **Good** checks. The three counts add up to the length of the flat list. High covers confirmed errors, core language and clarity features, key visual readability checks and two non-person subject checks. Mid covers the remaining features. Every result includes the feature name and ID, priority, measurement and location, criterion, status, explanation and suggestion. All reported checks are visible by default. Counts depend on the available measurements and source files. Rules that only emit locations for individual defects add a row when they find one. The compatibility flag `--all` shows the same list.
+The summary counts **High Priority** and **Mid Priority** findings, then **Good** checks. The three counts add up to the length of the flat list. High covers confirmed errors, core language and clarity features, key visual readability checks and the transitive verb check for non-person subjects. Mid covers the remaining features. Every result includes the feature name and ID, priority, measurement and location, criterion, status, explanation and suggestion. All reported checks are visible by default. Counts depend on the available measurements and source files. Rules that only emit locations for individual defects add a row when they find one. The compatibility flag `--all` shows the same list.
 
 The 38 writing features each show the strongest applicable measurement. Each feature has its own status.
 
@@ -54,32 +54,25 @@ Names come from headings, emphasized terms, table rows and selectable diagram te
 
 Printed figures include minimum text, character-weighted median type size relative to body text, percentiles and font counts. Set `--venue` to compare with one conference. Otherwise the tool uses the known reference PDF's venue or the selected slice. Family mixing carries no penalty. Shading and offset translucent boxes are advisory. Crop errors, outlines and raster labels can limit these measurements. The separate source-art style reference contains 312 selected figures.
 
-## Optional local semantic diagnostics
+## Local language checks
 
-Install the extra and cache the pinned models once on a connected machine. The CLI always loads these models locally.
+Every run includes spaCy, including runs narrowed with `--only`. The installer fetches the pinned `en_core_web_sm` 3.8.0 wheel from the official spaCy model release. An offline install needs the dependencies and model wheel in the installer cache. If the model is missing, the command exits 2 with instructions to restore it using `python -m spacy download en_core_web_sm`.
 
-```bash
-pip install 'paper-lint[semantic]'
-python -m spacy download en_core_web_sm
-hf download allenai/scibert_scivocab_uncased config.json vocab.txt --revision 24f92d32b1bfb0bcaf9ab193ff3ad01e87732fc1
-hf download allenai/scibert_scivocab_uncased model.safetensors --revision 7455e7e122a25ed9e2ddb583f08e2de175bfcae7
-paper-lint manuscript.pdf --semantic --strict
-```
+The parser checks all 8–60 word sentences in main-body paragraphs of at least 12 words. It measures the share of transitive verbs among verbs with non-person noun subjects, the share of passive verbs among lexical verbs, and the mean fraction of distinct lemmas in sliding windows of 50 verbs. Shorter samples use one window. Subjects, objects and voice are estimates from dependency parses. The examples for each check come from the matching verbs. Measurements outside the selected slice’s P5–P95 band are advisory.
 
-The local pass measures five verb statistics against the selected slice and identifies caption noun stacks with at least four components, counting hyphenated modifiers separately. It evaluates all eligible main-body sentences of 8–60 words in paragraphs of at least 12 words. Above 400 sentences, the 400 lowest content SHA256 hashes are used for masked inference. SciBERT masks each eligible single-token verb once and reports surprisal in nats. spaCy dependencies approximate subjects and objects. Verb results outside P5–P95 are advisory. Missing optional packages or model files produce a visible coverage note. Similarity pairs and shared noun heads are retrieval aids in JSON.
+The caption check quotes noun stacks with at least four components, counting hyphenated modifiers separately. JSON also lists noun phrases with a shared head across sections.
 
 ## Rebuilding and testing
 
 ```bash
 python tests/test_paper_lint.py
-python tests/test_paper_lint.py --semantic
 python scripts/build_ref_stats.py --compare Draft=manuscript.pdf
 python scripts/build_ref_stats.py --rebuild
 nice -n 10 python scripts/build_semantic_stats.py --rebuild
 uv build --wheel --offline
 ```
 
-Use the semantic environment for both commands involving semantic models. Both rebuilds need the local PDFs listed in the manifest. The writing rebuild validates all entries before exchanging the staged data directory on Linux or macOS. Running `scripts/build_semantic_stats.py` without `--rebuild` regenerates the distributions from the frozen semantic CSV files. The comparison command is read-only.
+Both rebuilds need the local PDFs listed in the manifest. The writing rebuild validates all entries before exchanging the staged data directory on Linux or macOS. Running `scripts/build_semantic_stats.py` without `--rebuild` regenerates the distributions from the frozen semantic CSV files. The comparison command is read-only.
 
 ## License & Acknowledgements
 
