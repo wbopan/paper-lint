@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 import sys
 import tempfile
@@ -14,20 +15,19 @@ sys.path.insert(0, str(ROOT))
 from paper_lint.figure_lint.checker import check_cross_figure_consistency, _infer_figure_type_from_geometry, extract_tex_figures
 from paper_lint.pdf_parser import APP_EXPLICIT_RE, APP_HEAD_RE, POST_CONCL_RE, Paragraph, ParsedPaper, find_truncated_dot_abbrs, is_margin_line_number, parse_paper_pdf
 from paper_lint.tex_utils import check_tex_pdf_consistency, load_tex_project
-from paper_lint.writing_lint.reference import compute_bigram_novelty, compute_corpus_lexical_rarity
+from paper_lint.writing_lint.reference import compare_against_reference, compute_bigram_novelty, compute_corpus_lexical_rarity
 from paper_lint.writing_lint.stats import (
-    AI_CLICHE_WORDS,
     AUX_BE_MODAL,
     CAUSAL_RE,
     COMMA_PIVOT_RE,
     DEFENSIVE_HEDGE_RE,
     END_APPENDIX_RE,
-    FIGURATIVE_VERB_RE,
     FUNC_WORDS,
     GERUND_OPENER_RE,
     PRONOUN_OPENER_RE,
     SCOREBOARD_RE,
     SIGNPOST_RE,
+    SPELLED_FRAC_RE,
     SPELLED_NUM_RE,
     STAT_CLUTTER_RE,
     TAIL_CAVEAT_RE,
@@ -43,6 +43,7 @@ from paper_lint.writing_lint.stats import (
     metric_dimension_profile,
     split_sentences,
 )
+from paper_lint.writing_lint.word_lm import build_word_lm_data, compute_echo_delta_pct, load_word_lm, save_word_lm, score_word_lm
 from paper_lint.zlab_lint.checker import run_zlab_checks
 
 
@@ -105,25 +106,66 @@ def test_metric_dims_and_concepts_codex_regressions():
 
 
 def test_flow_transitions_and_codex_mined_features():
-    for w in ("importantly", "notably", "crucially", "moreover", "furthermore"):
-        assert w not in AI_CLICHE_WORDS
     assert COMMA_PIVOT_RE.search("Models clear unit tests, yet task difficulty remains flat.")
     assert PRONOUN_OPENER_RE.search("However, it converges quickly on large graphs.")
     assert GERUND_OPENER_RE.search("Evaluating construction across four domains requires isolation.")
     assert END_APPENDIX_RE.search("Full ablations confirm stability (see Appendix B).")
     assert len(STAT_CLUTTER_RE.findall("Accuracy is 84.2% (95% CI, P95=17s, p < 0.01, ± 1.2%).")) >= 4
+    # Ordinal noun phrase 'a sixth repository' must NOT trigger SPELLED_FRAC_RE, while 'three fifths' and 'a third of' must!
+    assert not SPELLED_FRAC_RE.search("We evaluated a sixth repository with zero changes.")
+    assert SPELLED_FRAC_RE.search("Roughly three fifths of runs pass, and a third of failures time out.")
 
 
-def test_bigram_novelty_and_rare_verb_blacklist():
+def test_bigram_novelty_and_word_lm_zero_blacklist():
     ref_bg = {"n_docs": 100, "df": {"language model": 50, "neural network": 60}}
     bn = compute_bigram_novelty({"language model": 5, "staged attack": 3, "static realism": 2}, 1000, ref_bg)
     assert bn["unseen_bigram_per_1000w"] == 5.0
     assert [x["phrase"] for x in bn["top_unseen_bigrams"]] == ["staged attack", "static realism"]
 
-    ref_v = {"n_docs": 100, "df": {"evaluate": 80}}
-    lr = compute_corpus_lexical_rarity({"gate": 5, "string": 4, "harvested": 3}, 1000, ref_v)
-    words_flagged = [x["word"] for x in lr["top_rare_verb_adj_words"]]
-    assert "harvested" in words_flagged and "gate" not in words_flagged and "string" not in words_flagged
+    ref_v = {"n_docs": 100, "df": {"evaluate": 80, "method": 90}}
+    lr = compute_corpus_lexical_rarity({"evaluate": 5, "rareword": 3}, 1000, ref_v)
+    assert lr["vocab_surprisal_loo"] > 0 and lr["corpus_rare_word_pct"] > 0
+
+    # Pre-2022 word-bigram LM round-trip & LOO scoring + echo_delta_pct
+    docs = [
+        [["we", "train", "a", "neural", "model", "on", "the", "benchmark"], ["the", "neural", "model", "improves", "accuracy", "on", "the", "benchmark"]],
+        [["we", "train", "a", "neural", "model", "on", "standard", "data"], ["this", "neural", "model", "outperforms", "prior", "baselines", "on", "data"]],
+    ]
+    lm = build_word_lm_data(docs)
+    with tempfile.TemporaryDirectory() as td:
+        p_lm = Path(td) / "lm.txt.gz"
+        save_word_lm(lm, p_lm)
+        lm2 = load_word_lm(p_lm)
+    s_fam = score_word_lm([{"page": 1, "section": "1", "quote": "we train a neural model on the benchmark", "tokens": ["we", "train", "a", "neural", "model", "on", "the", "benchmark"]}], lm2)
+    s_odd = score_word_lm([{"page": 1, "section": "1", "quote": "model train we on neural a on model", "tokens": ["model", "train", "we", "on", "neural", "a", "on", "model"]}], lm2)
+    s_gib = score_word_lm([{"page": 1, "section": "1", "quote": "zxq1 zxq2 zxq3 zxq4 zxq5 zxq6", "tokens": ["zxq1", "zxq2", "zxq3", "zxq4", "zxq5", "zxq6"]}], lm2)
+    assert s_odd["word_lm_h2"] > s_fam["word_lm_h2"], f"Expected higher H2 for unexpected transitions: {s_odd} vs {s_fam}"
+    assert math.isnan(s_gib["word_lm_h2"]), f"OOV gibberish must NOT get artificially low H2: {s_gib}"
+
+    # Pure two-sided [P5, P95] + 3-tier EXTREME / FAIL / WARN check
+    arr = list(range(1, 101))
+    mock_ref = {"all": {"paren_char_share_pct": {"n": 100, "min": 1.0, "p5": 5.95, "p10": 10.9, "p25": 25.75, "p50": 50.5, "p75": 75.25, "p90": 90.1, "p95": 95.05, "max": 100.0, "sorted_values": arr}}}
+    r_low_ext = compare_against_reference({"paren_char_share_pct": 0.5}, mock_ref)[0]
+    r_low_warn = compare_against_reference({"paren_char_share_pct": 7.5}, mock_ref)[0]
+    r_ok = compare_against_reference({"paren_char_share_pct": 50.0}, mock_ref)[0]
+    r_hi_fail = compare_against_reference({"paren_char_share_pct": 97.0}, mock_ref)[0]
+    assert r_low_ext["status"] == "FAIL" and r_low_ext["side"] == "LOW" and r_low_ext["is_extreme"]
+    assert r_low_warn["status"] == "WARN" and r_low_warn["side"] == "LOW"
+    assert r_ok["status"] == "PASS"
+    assert r_hi_fail["status"] == "FAIL" and r_hi_fail["side"] == "HIGH"
+
+    # echo_delta_pct: chained consecutive sentences > random unchained sentences
+    chained = [
+        ["alpha", "beta", "gamma", "delta", "epsilon"],
+        ["beta", "gamma", "zeta", "eta", "theta"],
+        ["zeta", "eta", "iota", "kappa", "lambda"],
+        ["iota", "kappa", "mu", "nu", "xi"],
+        ["mu", "nu", "omicron", "pi", "rho"],
+        ["omicron", "pi", "sigma", "tau", "upsilon"],
+        ["sigma", "tau", "phi", "chi", "psi"],
+        ["phi", "chi", "omega", "alpha", "beta"],
+    ]
+    assert compute_echo_delta_pct(chained) > 20.0
 
 
 def test_paragraph_coherence_includes_2sent_paragraphs():
@@ -839,12 +881,66 @@ Work shows gains.\citep{k1}
         assert all("tab:r" not in m for m in fg3_msgs), f"\\NewDocumentCommand \\xrf missed tab:r: {fg3_msgs}"
 
 
+def test_v110_r4_r5_visual_and_semantic_regressions():
+    """v1.1.0 regressions: page-1 author-block exclusion, clean topic-neutral metric dims,
+    R4 post-lint signals (without/Because/spelled fractions/enumerated scaffolding/sent_len_std/table row parens),
+    TF-IDF core term variants, WCAG outer-ring text contrast (FG.contrast), and diagram card accent bars (FG.card_style)."""
+    import pymupdf
+    import pandas as pd
+    from paper_lint.figure_lint.checker import lint_one_figure_pdf
+    from paper_lint.writing_lint.stats import metric_dimension_profile
+    from paper_lint.writing_lint.reference import compute_core_term_variants
+
+    # 1. METRIC_DIM_PATTERNS must NOT fire on paper-specific topic words ('validity', 'realism', 'memory', 'runtime', 'channels')
+    n_dims, _ = metric_dimension_profile("Team memory and shared channels run inside our runtime with high static realism and validity.")
+    assert n_dims == 0, f"Topic words leaked into METRIC_DIM_PATTERNS: n_dims={n_dims}"
+
+    # 2. Page-1 right-column author block on acl_2022_acl_long_110 must NOT leak into main_core
+    acl_pdf = ROOT / "data" / "corpus_pdfs" / "acl_2022_acl_long_110.pdf"
+    if acl_pdf.exists():
+        p_acl = parse_paper_pdf(acl_pdf, max_pages=3)
+        main_p1 = " ".join(x.text for x in p_acl.paragraphs if x.zone == "main_core" and x.page_start == 1)
+        assert "Sam Thomson" not in main_p1, f"Page-1 author leaked into main_core: {main_p1[:300]}"
+
+    # 3. Core-concept term variant table flags paper-specific noun with >=4 modifiers and ignores high-DF generic nouns
+    ref_vocab = {"n_docs": 100, "df": {"model": 95, "wiki": 2}}
+    ctv = compute_core_term_variants(
+        {"model": {"new": 2, "old": 2, "big": 2, "fast": 2}, "wiki": {"linked": 4, "shared": 3, "curated": 1, "file": 1}},
+        {"model": 20, "wiki": 15},
+        ref_vocab,
+    )
+    heads = [x["head"] for x in ctv["core_term_variants"]]
+    assert "wiki" in heads and "model" not in heads, f"Unexpected core_term_variants: {ctv}"
+
+    # 4. WCAG outer-ring luminance contrast (white text on gold fill ~2.15:1 -> FG.contrast WARN; black text -> PASS)
+    ref_csv = ROOT / "paper_lint" / "data" / "figlint_features.csv"
+    if ref_csv.exists():
+        ref_df = pd.read_csv(ref_csv)
+        with tempfile.TemporaryDirectory() as td:
+            p_bad = Path(td) / "gold_bad.pdf"
+            doc = pymupdf.open()
+            pg = doc.new_page(width=300, height=160)
+            pg.draw_rect(pymupdf.Rect(20, 20, 140, 80), fill=(0.835, 0.671, 0.325), color=None)
+            pg.insert_text((35, 55), "Training", fontsize=11, color=(1, 1, 1))
+            pg.insert_text((170, 55), "Readable", fontsize=11, color=(0, 0, 0))
+            # Add 4 Notion-style colored left accent bars on a diagram
+            for k in range(4):
+                y0 = 15 + k * 34
+                pg.draw_rect(pymupdf.Rect(160, y0, 163.5, y0 + 26), fill=(0.2, 0.45, 0.7), color=None)
+            doc.save(p_bad)
+            doc.close()
+            res = lint_one_figure_pdf(p_bad, 6.0, "Overview diagram of system", ref_df)
+            rules = {fl["rule"] for fl in res["zlab_fig_flags"]}
+            assert "FG.contrast" in rules, f"Missed low-contrast white-on-gold text: {res['zlab_fig_flags']}"
+            assert "FG.card_style" in rules, f"Missed diagram left-accent card bars: {res['zlab_fig_flags']}"
+
+
 if __name__ == "__main__":
     test_numbers_and_citations_anti_evasion()
     test_citations_narrative_and_laundry()
     test_metric_dims_and_concepts_codex_regressions()
     test_flow_transitions_and_codex_mined_features()
-    test_bigram_novelty_and_rare_verb_blacklist()
+    test_bigram_novelty_and_word_lm_zero_blacklist()
     test_paragraph_coherence_includes_2sent_paragraphs()
     test_multifile_tex_and_zlab_checks()
     test_geometry_figure_type_and_cli_contract()
@@ -856,4 +952,5 @@ if __name__ == "__main__":
     test_redteam_r6_regressions()
     test_redteam_r7_regressions()
     test_redteam_r8_regressions()
+    test_v110_r4_r5_visual_and_semantic_regressions()
     print("ALL TESTS PASSED!")

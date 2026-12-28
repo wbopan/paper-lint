@@ -117,14 +117,22 @@ def vector_features(page: pymupdf.Page, clip: pymupdf.Rect, scale: float) -> dic
     f["n_chrom_colors_vec"] = len(fillc | strokec)
     f["fill_alpha_lt1"] = sum(1 for d in draws if d.get("fill_opacity") not in (None, 1, 1.0)) / max(1, len(draws))
 
-    # Boxes
+    # Boxes & dashboard-style vertical left-accent bars (calibrated on 469 pre-2022 figs: P90=0, P95=1)
     rounded = [d for d in draws if is_rounded(d)]
     rects = [
         d for d in draws
         if is_rect(d) and d["rect"].width * d["rect"].height * scale * scale < 0.9 * area * scale * scale
     ]
+    n_card_accent_bars = 0
+    for d in draws:
+        if d.get("fill") is not None and d["type"] in ("f", "fs") and chroma(d["fill"]) > 0.08:
+            w_pt = d["rect"].width * scale
+            h_pt = d["rect"].height * scale
+            if h_pt >= 18.0 and 1.2 <= w_pt <= 5.5 and (h_pt / max(w_pt, 0.1)) >= 5.5:
+                n_card_accent_bars += 1
     f["n_rounded"] = len(rounded)
     f["n_rects"] = len(rects)
+    f["n_card_accent_bars"] = n_card_accent_bars
     f["frac_rounded_of_boxes"] = len(rounded) / max(1, len(rounded) + len(rects)) if (rounded or rects) else np.nan
 
     # Text & internal numeric data labels (excluding invisible render_mode==3 / opacity==0 / image-occluded text)
@@ -166,6 +174,7 @@ def vector_features(page: pymupdf.Page, clip: pymupdf.Rect, scale: float) -> dic
     n_interior_num_labels = 0
     n_text_boxes = 0
     visible_txt_parts: list[str] = []
+    contrast_spans: list[dict[str, Any]] = []
 
     cx0, cy0, cx1, cy1 = clip.x0, clip.y0, clip.x1, clip.y1
     cw_clip = max(1e-3, cx1 - cx0)
@@ -194,6 +203,15 @@ def vector_features(page: pymupdf.Page, clip: pymupdf.Rect, scale: float) -> dic
                 n = len(t)
                 nch += n
                 visible_txt_parts.append(t)
+                # Keep horizontal visible text spans (>=2 chars) for outer-ring RGB luminance contrast check
+                dx_dir, dy_dir = l.get("dir", (1.0, 0.0))
+                if len(t) >= 2 and abs(dx_dir) >= 0.95 and abs(dy_dir) <= 0.25:
+                    contrast_spans.append({
+                        "text": t,
+                        "bbox": (float(sr.x0), float(sr.y0), float(sr.x1), float(sr.y1)),
+                        "size": float(s["size"]),
+                        "color": int(s.get("color", 0)),
+                    })
                 sizes += [s["size"] * scale] * n
                 fams[font_family(s["font"])] += n
                 if is_bold(s):
@@ -256,7 +274,96 @@ def vector_features(page: pymupdf.Page, clip: pymupdf.Rect, scale: float) -> dic
     f["n_annotation_blocks"] = n_text_boxes
     f["width_in"] = clip.width * scale / 72.0
     f["height_in"] = clip.height * scale / 72.0
+    f["_contrast_spans"] = contrast_spans
+    f["_clip_origin"] = (float(clip.x0), float(clip.y0))
     return f
+
+
+def _srgb_rel_lum(rgb_255: np.ndarray) -> float:
+    c = rgb_255.astype(np.float64) / 255.0
+    lin = np.where(c <= 0.03928, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+    return float(0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]) + 0.05
+
+
+def check_ring_text_contrast(
+    img: Image.Image,
+    spans: list[dict[str, Any]],
+    clip_origin: tuple[float, float],
+    scale: float,
+    min_ratio: float = 3.0,
+) -> dict[str, Any]:
+    """Check WCAG sRGB luminance contrast of horizontal text labels against a 0.25em outer RGB ring.
+
+    Calibrated on 513 pre-2022 figures (19,107 spans): P10=0, P50=0, P90=0 low-contrast rate.
+    Catches pale labels such as white-on-gold (~2.15:1) or light-orange-on-white (~2.95:1) without
+    glyph-pixel contamination inside the text bbox.
+    """
+    if not spans:
+        return {"n_measurable": 0, "n_low_contrast": 0, "low_contrast_labels": []}
+    im = np.asarray(img.convert("RGB"), dtype=np.uint8)
+    H, W, _ = im.shape
+    zoom = DPI / 72.0 * scale
+    ox, oy = clip_origin
+    measurable = 0
+    flagged: list[dict[str, Any]] = []
+
+    for sp in spans:
+        x0_pt, y0_pt, x1_pt, y1_pt = sp["bbox"]
+        em_pt = sp["size"]
+        if (x1_pt - x0_pt) < 0.2 * em_pt:
+            continue
+        x0 = max(0, int(round((x0_pt - ox) * zoom)))
+        y0 = max(0, int(round((y0_pt - oy) * zoom)))
+        x1 = min(W, int(round((x1_pt - ox) * zoom)))
+        y1 = min(H, int(round((y1_pt - oy) * zoom)))
+        box = im[y0:y1, x0:x1]
+        if box.size < 60:
+            continue
+        r = max(1, int(round(zoom * em_pt * 0.25)))
+        strips = [
+            im[max(0, y0 - r):y0, x0:x1],
+            im[y1:min(H, y1 + r), x0:x1],
+            im[y0:y1, max(0, x0 - r):x0],
+            im[y0:y1, x1:min(W, x1 + r)],
+        ]
+        ring_pix = [z.reshape(-1, 3) for z in strips if z.size > 0]
+        if not ring_pix:
+            continue
+        v = np.concatenate(ring_pix, axis=0).astype(np.int32)
+        if len(v) == 0:
+            continue
+        packed = v[:, 0] * 65536 + v[:, 1] * 256 + v[:, 2]
+        uniq_c, cnts = np.unique(packed, return_counts=True)
+        bg_idx = int(np.argmax(cnts))
+        bg_code = int(uniq_c[bg_idx])
+        bg_frac = float(cnts[bg_idx]) / float(len(v))
+        bg = np.array([(bg_code >> 16) & 255, (bg_code >> 8) & 255, bg_code & 255], dtype=np.int32)
+
+        c_int = sp["color"]
+        fg = np.array([(c_int >> 16) & 255, (c_int >> 8) & 255, c_int & 255], dtype=np.int32)
+        box_flat = box.reshape(-1, 3).astype(np.int32)
+        fg_match = float((np.max(np.abs(box_flat - fg), axis=1) <= 20).mean())
+        if bg_frac < 0.35 or fg_match < 0.01 or int(np.max(np.abs(fg - bg))) <= 20:
+            continue
+        measurable += 1
+        l1 = _srgb_rel_lum(fg)
+        l2 = _srgb_rel_lum(bg)
+        ratio = max(l1, l2) / min(l1, l2)
+        if ratio < min_ratio:
+            flagged.append({
+                "text": sp["text"],
+                "pos_pt": (round(x0_pt, 1), round(y0_pt, 1)),
+                "fg": f"#{c_int:06x}",
+                "bg": f"#{bg_code:06x}",
+                "contrast": round(ratio, 2),
+            })
+
+    flagged.sort(key=lambda d: (d["contrast"], d["text"]))
+    return {
+        "n_measurable": measurable,
+        "n_low_contrast": len(flagged),
+        "low_contrast_labels": flagged[:12],
+    }
 
 
 def pixel_features(img: Image.Image) -> dict[str, Any]:

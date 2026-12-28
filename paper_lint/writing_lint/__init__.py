@@ -1,9 +1,7 @@
-"""Pillar 2: Pre-2022 Oral/Spotlight writing statistics & anti-AI-prose engine."""
+"""Pillar 2: Pre-2022 Oral/Spotlight writing statistics & distributional fidelity engine."""
 from .stats import (
-    AI_CLICHE_WORDS,
     CODE_IDENT_RE,
     DEFENSIVE_HEDGE_RE,
-    FIGURATIVE_VERB_RE,
     METRIC_SPECS,
     SPELLED_NUM_RE,
     STANDARD_ACRONYMS,
@@ -24,15 +22,21 @@ from .reference import (
     ORTHOGONAL_FAMILIES,
     compare_against_reference,
     compute_bigram_novelty,
+    compute_core_term_variants,
     compute_corpus_lexical_rarity,
     evaluate_orthogonal_families,
 )
+from .word_lm import (
+    build_word_lm_data,
+    compute_echo_delta_pct,
+    load_word_lm,
+    save_word_lm,
+    score_word_lm,
+)
 
 __all__ = [
-    "AI_CLICHE_WORDS",
     "CODE_IDENT_RE",
     "DEFENSIVE_HEDGE_RE",
-    "FIGURATIVE_VERB_RE",
     "METRIC_SPECS",
     "ORTHOGONAL_FAMILIES",
     "SPELLED_NUM_RE",
@@ -41,16 +45,22 @@ __all__ = [
     "TAIL_CAVEAT_RE",
     "TAIL_PAREN_RE",
     "TAIL_PARTICIPLE_RE",
+    "build_word_lm_data",
     "compare_against_reference",
     "compute_bigram_novelty",
+    "compute_core_term_variants",
     "compute_corpus_lexical_rarity",
+    "compute_echo_delta_pct",
     "count_data_numbers",
     "count_sentence_concepts",
     "evaluate_orthogonal_families",
     "extract_text_metrics",
     "find_acronyms_and_definitions",
     "find_modifier_stacks",
+    "load_word_lm",
     "metric_dimension_profile",
+    "save_word_lm",
+    "score_word_lm",
     "split_sentences",
     "strip_citations_for_num_count",
 ]

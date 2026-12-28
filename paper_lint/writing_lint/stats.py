@@ -26,6 +26,7 @@ from typing import Any
 import numpy as np
 
 from ..pdf_parser import ParsedPaper, Paragraph, find_truncated_dot_abbrs
+from .word_lm import compute_echo_delta_pct, tokenize_lm_sentence
 
 # Standard ubiquitous abbreviations that do not require first-use expansion
 STANDARD_ACRONYMS = {
@@ -44,75 +45,13 @@ STANDARD_ACRONYMS = {
     "II", "III", "IV", "VI", "VII", "VIII", "IX", "XI", "XII",
 }
 
-# Pure LLM slop / hype words (natural flow transitions like importantly/notably/moreover/furthermore intentionally EXCLUDED)
-AI_CLICHE_WORDS = [
-    "delve", "delves", "delving", "underscore", "underscores", "underscoring",
-    "pivotal", "tapestry", "holistic", "nuanced", "multifaceted", "seamlessly",
-    "paramount", "strikingly", "remarkably", "decisively", "dramatically",
-    "fundamentally", "compelling", "novel", "comprehensive",
-    "landscape", "paradigm", "paradigms", "leverage", "leverages", "leveraging",
-    "harnessing", "testament", "meticulous", "meticulously", "myriad", "plethora",
-    "catalyst", "unprecedented", "groundbreaking", "revolutionary",
-]
-
-# Figurative, journalistic, or unusually vivid general-English action verbs
-FIGURATIVE_VERB_FORMS = [
-    r"burst(?:s|ed|ing)?", r"consum(?:e|es|ed|ing)", r"carr(?:y|ies|ied|ying)",
-    r"anchor(?:s|ed|ing)?", r"unlock(?:s|ed|ing)?", r"outpac(?:e|es|ed|ing)",
-    r"stall(?:s|ed|ing)?", r"harden(?:s|ed|ing)?", r"harvest(?:s|ed|ing)?",
-    r"bridg(?:e|es|ed|ing)", r"mirror(?:s|ed|ing)?", r"bolster(?:s|ed|ing)?",
-    r"curb(?:s|ed|ing)?", r"erod(?:e|es|ed|ing)", r"dwindl(?:e|es|ed|ing)",
-    r"surg(?:e|es|ed|ing)", r"soar(?:s|ed|ing)?", r"plung(?:e|es|ed|ing)",
-    r"skyrocket(?:s|ed|ing)?", r"balloon(?:s|ed|ing)?", r"wield(?:s|ed|ing)?",
-    r"tam(?:e|es|ed|ing)", r"unleash(?:es|ed|ing)?", r"navigat(?:e|es|ed|ing)",
-    r"spearhead(?:s|ed|ing)?", r"underpin(?:s|ned|ning)?", r"propel(?:s|led|ling)?",
-    r"eclips(?:e|es|ed|ing)", r"outstrip(?:s|ped|ping)?", r"sidestep(?:s|ped|ping)?",
-    r"blunt(?:s|ed|ing)?", r"throttl(?:e|es|ed|ing)", r"bleed(?:s|ing)?",
-    r"steer(?:s|ed|ing)?", r"nudg(?:e|es|ed|ing)", r"shatter(?:s|ed|ing)?",
-    r"fractur(?:e|es|ed|ing)", r"culminat(?:e|es|ed|ing)", r"permeat(?:e|es|ed|ing)",
-    r"entrench(?:es|ed|ing)?", r"jettison(?:s|ed|ing)?", r"elevat(?:e|es|ed|ing)",
-    r"amplif(?:y|ies|ied|ying)", r"exacerbat(?:e|es|ed|ing)", r"cushion(?:s|ed|ing)?",
-    r"dampen(?:s|ed|ing)?", r"chok(?:e|es|ed|ing)", r"starv(?:e|es|ed|ing)",
-    r"lift(?:s|ed|ing)?", r"climb(?:s|ed|ing)?", r"jump(?:s|ed|ing)?",
-    r"trail(?:s|ed|ing)?", r"edg(?:e|es|ed|ing)\s+ahead", r"posts?\s+(?:the\s+)?(?:highest|lowest|a\s+\d)",
-    r"rebound(?:s|ed|ing)?", r"flip(?:s|ped|ping)?", r"tilt(?:s|ed|ing)?",
-    r"cut(?:s|ting)?\s+corners", r"pin(?:s|ned|ning)?", r"elicit(?:s|ed|ing)?",
-    r"shed(?:s|ding)?", r"carv(?:e|es|ed|ing)", r"reap(?:s|ed|ing)?",
-    r"wrestl(?:e|es|ed|ing)", r"grappli?n?g?", r"tackl(?:e|es|ed|ing)",
-    r"unravel(?:s|ed|led|ing|ling)?", r"orchestrat(?:e|es|ed|ing)", r"champion(?:s|ed|ing)?",
-]
-FIGURATIVE_VERB_RE = re.compile(r"\b(?:" + "|".join(FIGURATIVE_VERB_FORMS) + r")\b", re.I)
-
-# Main-body defensive / preemptive reviewer-appeasement prose patterns
-# (Defensive experiments & statistical audits belong in Appendix, not cluttering main prose!)
+# Deterministic statistical/defensive audit notation (belongs in Appendix; advisory hotspot only, NOT style gate)
 DEFENSIVE_HEDGE_PATTERNS = [
-    r"\b(?:note|noting)\s+that\s+(?:this|these|our|the|such)\s+(?:does|do|is|are|cannot|may|should)\s+not\b",
-    r"\beven\s+(?:after|when)\s+(?:excluding|removing|omitting|dropping|filtering|controlling\s+for|accounting\s+for|imputing)\b",
-    r"\b(?:to\s+)?(?:rule\s+out|guard\s+against|check\s+(?:whether|that)\s+[^.]{0,35}\s+does\s+not|verify\s+that\s+[^.]{0,35}\s+(?:is|are|does|do)\s+not)\b",
-    r"\b(?:robustness\s+check|sanity\s+check|sensitivity\s+(?:check|analysis)|stress\s+test|audit\s+(?:check|finds|shows|confirms)|cross[\-\s]?check)\b",
-    r"\b(?:under\s+(?:a|the)\s+conservative|conservatively\s+(?:imput|treat|count|assum|estimat|scor)|worst[\-\s]?case\s+imput|imputing\s+missing)\b",
-    r"\b(?:does\s+not\s+(?:change|alter|reverse|flip|invert|affect)\s+(?:the\s+)?(?:ranking|order|conclusion|sign|result)|ranking\s+(?:holds|is\s+preserved|remains\s+unchanged)|sign[\-\s]?flip)\b",
-    r"\bnot\s+(?:an\s+artifact|driven\s+by|confounded\s+by|explained\s+by|due\s+to\s+(?:length|verbosity|outliers|attrition|noise|caching|variance))\b",
-    r"\b(?:we\s+caution\s+that|important\s+caveat|one\s+caveat|as\s+a\s+caveat|readers\s+should\s+note\s+that|to\s+avoid\s+(?:over[\-\s]?claiming|confounding|leakage|bias))\b",
-    r"\b(?:we\s+explicitly\s+(?:report|disclose|verify|check|exclude|separate)|full\s+(?:denominator|attrition|breakdown|audit))\b",
-    r"\b(?:mcnemar|bootstrap\s+(?:ci|confidence|resampl)|wilcoxon|mann[\-\s]?whitney|paired\s+permutation|bonferroni|cohen'?s?\s+(?:d|kappa)|fleiss'?s?\s+kappa|krippendorff|inter[\-\s]?annotator|judge\s+agreement|human[\-\s]?judge\s+agreement)\b",
-    r"\b(?:excluding\s+(?:the\s+)?\d+|after\s+excluding\s+\d+|without\s+imput|zero[\-\s]?imput|ungraded\s+(?:runs?|cells?|tasks?)|attrition\s+(?:rate|audit|analysis))\b",
+    r"\b(?:robustness\s+check|sanity\s+check|sensitivity\s+(?:check|analysis)|stress\s+test)\b",
+    r"\b(?:mcnemar|bootstrap\s+(?:ci|confidence|resampl)|wilcoxon|mann[\-\s]?whitney|paired\s+permutation|bonferroni|cohen'?s?\s+(?:d|kappa)|fleiss'?s?\s+kappa|krippendorff|inter[\-\s]?annotator|judge\s+agreement)\b",
+    r"\b(?:zero[\-\s]?imput|ungraded\s+(?:runs?|cells?|tasks?)|attrition\s+(?:rate|audit|analysis))\b",
 ]
 DEFENSIVE_HEDGE_RE = re.compile("|".join(DEFENSIVE_HEDGE_PATTERNS), re.I)
-
-# Abstract-noun agency (abstract system/concept noun as grammatical subject of forceful agentive verb)
-_ABSTRACT_SUBJECTS = (
-    r"architecture|protocol|framework|design|benchmark|evaluator|substrate|pipeline|"
-    r"requirement|requirements|constraint|constraints|mechanism|harness|abstraction|"
-    r"separation|layout|topology|board|workspace|routing|scheduling|verification|scoring|gate"
-)
-_AGENTIVE_VERBS = (
-    r"enforces?|guarantees?|drives?|pulls?|pushes?|eliminates?|prevents?|anchors?|"
-    r"outpaces?|unlocks?|resolves?|delivers?|ensures?|mediates?|governs?|dictates?|"
-    r"compels?|absorbs?|shields?|isolates?|bridges?|transforms?|rewards?|penalizes?|"
-    r"forbids?|demands?|requires?|exposes?|surfaces?|catches?|blocks?|forces?"
-)
-ABSTRACT_AGENCY_RE = re.compile(rf"\b(?:the\s+|this\s+|our\s+)?(?:{_ABSTRACT_SUBJECTS})\s+(?:{_AGENTIVE_VERBS})\b", re.I)
 
 # Rule-of-three / triadic parallel coordination (linear, non-backtracking)
 TRIADIC_LIST_RE = re.compile(
@@ -223,13 +162,67 @@ def find_modifier_stacks(text: str) -> list[str]:
 
 # Orthogonal evaluation dimensions for Semantic Entropy (paragraphs, captions & tables)
 METRIC_DIM_PATTERNS = {
-    "accuracy_score": re.compile(r"\b(?:accurac(?:y|ies)|pass\s*rate|scores?|scoring|f1|bleu|rouge|auc|precision|recall|loss|perplexity|reward|win\s*rate|breach(?:ed|es)?|satisf(?:action|ied)|valid(?:ity)?|realism|difficulty|usability|solved?)\b", re.I),
-    "speed_latency": re.compile(r"\b(?:latency|wall[\-\s]?time|runtime|speed|speedup|throughput|makespan|timeout|timed?\s*out|minutes?|seconds?|hours?|\d+\s*(?:ms|s|min|hr|h)\b|p95|p99|fast(?:er)?|slow(?:er)?)\b", re.I),
-    "cost_tokens": re.compile(r"\b(?:tokens?|cost|spend|dollar|\$\d|budget|uncached|cached|cache\s*hit|compression|amortiz\w*|compute|flops?|memory|ram|gb|mb|kb)\b", re.I),
-    "stat_tests": re.compile(r"(?:\bp\s*[=<>≤≥]\s*0?\.\d|\b\d{2}%\s*ci\b|\bconfidence\s+interval|\bmcnemar\b|\bkendall\b|\bspearman\b|\bpearson\b|\bbootstrap\b|\bsign[\-\s]?flip\b|\bpaired\s+t[\-\s]?test\b|\bstd\b|±|\bkappa\b|\bκ\s*=|\bρ\s*=|\bτ\s*=)", re.I),
-    "errors_attrition": re.compile(r"\b(?:attrition|ungraded|crashed?|failures?|failed|errors?|empty[_\s]response|excluded|omitted|missing|outliers?|imput\w*|malformed|conflicts?|collisions?|leak(?:age|ed)?|exploits?|tamper\w*)\b", re.I),
-    "scale_counts": re.compile(r"\b(?:\d{2,}\s*(?:runs?|tasks?|repos?|repositories|builds?|models?|agents?|queries|questions|seeds?|cells?|pairs?|domains?|files?|commits?|posts?|channels?|checks?|samples?|examples?))\b", re.I),
+    "accuracy_score": re.compile(r"\b(?:accurac(?:y|ies)|pass\s*rate|scores?|f1|bleu|rouge|auc|precision|recall|loss|perplexity|reward|win\s*rate|error\s*rate)\b", re.I),
+    "speed_latency": re.compile(r"\b(?:latency|wall[\-\s]?time|speedup|throughput|makespan|timeout|timed?\s*out|\d+\s*(?:ms|sec|min|hr)\b|p95|p99|fast(?:er)?|slow(?:er)?)\b", re.I),
+    "cost_tokens": re.compile(r"\b(?:tokens?|cost|spend|dollar|\$\d|budget|uncached|cached|cache\s*hit|amortiz\w*|flops?|gigabytes?|megabytes?|\d+\s*(?:gb|mb|kb)\b)\b", re.I),
+    "stat_tests": re.compile(r"(?:\bp\s*[=<>≤≥]\s*0?\.\d|\b\d{2}%\s*ci\b|\bconfidence\s+interval|\bmcnemar\b|\bkendall\b|\bspearman\b|\bpearson\b|\bbootstrap\b|\bpaired\s+t[\-\s]?test\b|±|\bkappa\b|\bκ\s*=|\bρ\s*=|\bτ\s*=)", re.I),
+    "errors_attrition": re.compile(r"\b(?:attrition|crashed?|failures?|failed|errors?|empty[_\s]response|omitted|outliers?|malformed|conflicts?|collisions?|exploits?)\b", re.I),
+    "scale_counts": re.compile(r"\b(?:\d{2,}\s*(?:runs?|tasks?|repos?|repositories|models?|agents?|queries|questions|seeds?|cells?|pairs?|domains?|files?|samples?|examples?))\b", re.I),
 }
+
+# Closed-class discourse & fraction patterns (all 4-paper + 119-ref validated, zero open-class blacklists)
+WITHOUT_CLAUSE_RE = re.compile(r"\bwithout\s+[a-zA-Z]", re.I)
+BECAUSE_OPENER_RE = re.compile(r"^\s*Because\b")
+LATIN_ABBR_RE = re.compile(r"(?:\b(?:e\.g\.|i\.e\.|etc\.|cf\.)|\bvs\.)", re.I)
+SPELLED_FRAC_RE = re.compile(
+    r"\b(?:(?:two|three|four|five|six|seven|eight|nine)\s+(?:thirds|fourths|quarters|fifths|sixths|eighths|tenths)"
+    r"|(?:a|one)\s+(?:half|third|quarter|fifth|sixth|eighth|tenth)(?=\s+of\b|[.,;:!?)\]]|$)"
+    r"|(?:one|two|three|four)\s+in\s+(?:three|four|five|six|seven|eight|nine|ten|twelve|twenty)\b"
+    r"|(?:nearly|almost|roughly|about|over)\s+(?:half|a\s+third|a\s+quarter|two\s+thirds|three\s+quarters|four\s+fifths))\b",
+    re.I,
+)
+
+_CORE_MOD_NON_MOD = {
+    "the","a","an","of","in","to","for","on","with","at","by","from","as","is","are","was","were","be","been","being",
+    "that","this","these","those","our","their","its","my","your","his","her","each","every","any","some","all","both",
+    "more","most","less","least","many","much","few","several","other","another","same","such","only","also","very","just",
+    "one","two","three","four","five","six","seven","eight","nine","ten","first","second","third","last","next","own",
+    "not","no","nor","or","and","but","if","when","where","which","who","whom","whose","what","how","why","than","then",
+    "into","onto","over","under","above","below","between","among","across","within","without","through","throughout",
+    "about","after","before","during","since","until","while","whereas","although","though","because","so","yet","still",
+    "can","could","may","might","will","would","shall","should","must","have","has","had","do","does","did","we","it",
+    "they","them","us","he","she","you","i","there","here","per","via","vs","et","al","eg","ie","however","therefore",
+    "thus","hence","moreover","furthermore","instead","otherwise","finally","overall","specifically",
+    "figure","fig","table","tab","section","sec","appendix","app","equation","eq","algorithm","alg","theorem","lemma",
+    "shows","show","showed","shown","demonstrates","demonstrate","indicates","indicate","suggests","suggest","reveals","reveal",
+    "achieves","achieve","achieved","improves","improve","reduces","reduce","increases","increase","remains","remain",
+    "becomes","become","produces","produce","creates","create","returns","return","receives","receive","contains","contain",
+    "holds","hold","runs","run","running","performs","perform","computes","compute","measures","measure","evaluates","evaluate",
+    "compares","compare","tests","test","checks","check","matches","match","reaches","reach","drops","drop","falls","fall",
+    "rises","rise","grows","grow","keeps","keep","leaves","leave","puts","put","brings","bring","leads","lead","causes","cause",
+    "helps","help","prevents","prevent","avoids","avoid","fixes","fix","writes","write","reads","read","sends","send",
+    "connects","connect","links","supports","support","enables","enable","disables","disable","spawns","spawn","resets","reset",
+    "routes","route","splits","split","merges","merge","tracks","track","scores","rates","penalizes","verifies","verify",
+    "uses","use","used","using","makes","make","made","gives","give","given","takes","take","taken","finds","find","found",
+    "gets","get","sets","set","lets","let","allows","allow","provides","provide","includes","include","requires","require",
+    "needs","need","builds","build","built","adds","add","calls","call","works","work","fails","fail","passes","pass",
+    "introduce","introduced","introducing","present","presented","presenting","describe","described","describing",
+    "propose","proposed","proposing","evaluate","evaluated","evaluating","compare","compared","comparing",
+    "enters","enter","entering","exits","exit","getting","combining","combine","ship","ships","shipped",
+    "settle","settled","settling","train","trained","training","test","tested","testing","run","ran","running",
+    "study","studied","studying","consider","considered","considering","define","defined","defining","design","designed",
+    "report","reported","reporting","measure","measured","measuring","analyze","analyzed","analyzing","inspect","inspected",
+}
+
+
+def _singular_noun(w: str) -> str:
+    if w.endswith("ies") and len(w) > 5:
+        return w[:-3] + "y"
+    if w.endswith("es") and len(w) > 5 and w[-3] in "sxzh":
+        return w[:-2]
+    if w.endswith("s") and not w.endswith("ss") and not w.endswith("us") and not w.endswith("is") and len(w) > 4:
+        return w[:-1]
+    return w
 
 # Main-body statistical quantile / CI / p-value clutter (belongs in Appendix per empirical pre-2022 P50=0.00)
 STAT_CLUTTER_RE = re.compile(
@@ -316,14 +309,6 @@ def metric_dimension_profile(text: str) -> tuple[int, float]:
     ent = -sum((c / tot) * math.log2(c / tot) for c in counts)
     return len(counts), round(ent, 3)
 
-
-# Genuine interchangeable near-synonym clusters (distinct technical roles like builder vs solver removed)
-SYNONYM_CLUSTERS = {
-    "eval_suite": ["benchmark", "suite", "testbed", "arena", "leaderboard"],
-    "generic_wrapper": ["framework", "substrate", "platform", "scaffold"],
-    "mechanism_unit": ["mechanism", "primitive", "construct", "abstraction"],
-    "result_metric": ["metric", "criterion", "rubric", "indicator"],
-}
 
 PARTICIPLE_TAIL_RE = re.compile(
     r",\s+(?:highlighting|demonstrating|underscoring|revealing|confirming|illustrating|ensuring|enabling|yielding|showing|making|leaving|indicating|suggesting|reflecting|providing|offering|achieving|delivering|preserving|avoiding|reducing|increasing|improving|capturing)\b",
@@ -889,43 +874,6 @@ def analyze_reference_lineage(ref_entries: list[str], ref_raw_text: str) -> dict
     }
 
 
-def compute_synonym_cycling(main_text: str) -> tuple[float, list[dict[str, Any]]]:
-    """Measure core-object entity-label instability (2^Shannon_entropy across active synonym clusters)."""
-    words = [w.lower() for w in re.findall(r"\b[a-z]{3,18}\b", main_text)]
-    # Naive singularization (strip trailing 's' for matching cluster lemmas)
-    counts = collections.Counter()
-    for w in words:
-        counts[w] += 1
-        if w.endswith("s") and not w.endswith("ss") and len(w) >= 5:
-            counts[w[:-1]] += 1
-
-    eff_counts: list[float] = []
-    cluster_details: list[dict[str, Any]] = []
-    for cname, lemmas in SYNONYM_CLUSTERS.items():
-        # Count occurrences directly via exact singular/plural regex for accuracy
-        c_map = {}
-        for lm in lemmas:
-            # avoid double counting by using exact token count of singular + plural
-            c = words.count(lm) + words.count(lm + "s")
-            if c >= 2:
-                c_map[lm] = c
-        tot = sum(c_map.values())
-        if tot >= 12 and len(c_map) >= 1:
-            ent = -sum((v / tot) * math.log2(v / tot) for v in c_map.values())
-            eff = 2.0 ** ent
-            eff_counts.append(eff)
-            top_items = sorted(c_map.items(), key=lambda x: -x[1])[:6]
-            cluster_details.append({
-                "cluster": cname,
-                "total": tot,
-                "effective_synonyms": round(eff, 2),
-                "top_terms": top_items,
-            })
-    cluster_details.sort(key=lambda d: -d["effective_synonyms"])
-    idx = round(float(np.mean(eff_counts)), 3) if eff_counts else 1.0
-    return idx, cluster_details
-
-
 def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, Any]:
     """Compute all deterministic statistical metrics + concrete diagnostic evidence for one ParsedPaper."""
     natbib_num_style = getattr(tex_proj, "natbib_num_style", "") if tex_proj else ""
@@ -1052,8 +1000,6 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
         if cnt <= 2:
             oneoff_terms.append(term)
 
-    synonym_cycling_idx, synonym_clusters = compute_synonym_cycling(main_no_cites)
-
     # --- Group C: Figures, Tables, Prose-Table Echo, Table Geometry/Colors/Abbrs & Figure Internal Stats ---
     main_caps = [c for c in paper.captions if c.zone == "main_core"]
     main_fig_caps = [c for c in main_caps if c.kind == "figure"]
@@ -1087,6 +1033,8 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
     tab_cell_dot_pcts = []
     tab_dot_abbr_details = []
     tab_cell_words_all = []
+    tab_row_paren_max_words = 0
+    table_long_row_parens: list[dict[str, Any]] = []
     for t in main_tables:
         if t.header_cells:
             h_dots = [find_truncated_dot_abbrs(c) for c in t.header_cells]
@@ -1100,6 +1048,20 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
             tab_cell_dot_pcts.append(n_c_dot / len(t.all_text_cells) * 100.0)
             for c in t.all_text_cells:
                 tab_cell_words_all.append(len(re.findall(r"\b[A-Za-z]{2,}\b", c)))
+        for rl in getattr(t, "row_labels", []):
+            for pm in re.finditer(r"\(([^()]{3,160})\)", rl):
+                pwords = re.findall(r"[A-Za-z]+", pm.group(1))
+                nw = len(pwords)
+                if nw > tab_row_paren_max_words:
+                    tab_row_paren_max_words = nw
+                if nw >= 4:
+                    table_long_row_parens.append({
+                        "table": f"Table {t.caption_num}" if t.caption_num else f"Table (p.{t.page})",
+                        "page": t.page,
+                        "paren_words": nw,
+                        "quote": rl[:140],
+                    })
+    table_row_paren_max_words_val = float(tab_row_paren_max_words) if main_tables else np.nan
     tab_cell_words_mean = round(float(np.mean(tab_cell_words_all)), 2) if tab_cell_words_all else np.nan
     tab_long_cell_pct = round(sum(1 for w in tab_cell_words_all if w >= 6) / len(tab_cell_words_all) * 100.0, 2) if tab_cell_words_all else np.nan
     cap_word_share_pct = round(sum(cap_words) / max(1, n_main_words + sum(cap_words)) * 100.0, 2) if cap_words else 0.0
@@ -1302,11 +1264,7 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
     leadin_paras = sum(1 for p in main_paras if p.has_leadin_bold)
     participle_hits = [m.group(0).strip() for m in PARTICIPLE_TAIL_RE.finditer(main_no_cites)]
     contrastive_hits = [m.group(0).strip() for m in CONTRASTIVE_FRAME_RE.finditer(main_no_cites)]
-    cliche_re = re.compile(r"\b(?:" + "|".join(re.escape(w) for w in AI_CLICHE_WORDS) + r")\b", re.I)
-    cliche_hits = [m.group(0).lower() for m in cliche_re.finditer(main_no_cites)]
-    fig_verb_hits = [m.group(0).lower() for m in FIGURATIVE_VERB_RE.finditer(main_no_cites)]
     we_hits = len(FIRST_PERSON_WE_RE.findall(main_no_cites))
-    abstract_agency_hits = [m.group(0).strip() for m in ABSTRACT_AGENCY_RE.finditer(main_no_cites)]
     triadic_hits = [m.group(0).strip() for m in TRIADIC_LIST_RE.finditer(main_no_cites)]
 
     # Natural language breathing room, within-paper anti-padding, causal argumentation, scoreboard shorthand, stat clutter & cross-section echo
@@ -1346,15 +1304,51 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
 
     # Content-word bigrams for LOO implicit novel compound concept detection ("staged attack", "static realism")
     content_bigram_counts: collections.Counter[str] = collections.Counter()
+    # Core-noun pre-modifier counts for Layer 2 advisory term-consistency table (e.g., linked/shared/curated wiki)
+    core_noun_mod_counts: dict[str, collections.Counter[str]] = collections.defaultdict(collections.Counter)
+    core_noun_tf: collections.Counter[str] = collections.Counter()
     for seg in re.split(r"[.!?;\n]+", main_no_cites.lower()):
         btoks = re.findall(r"\b[a-z][a-z\-]{2,18}\b", seg)
         for a, b in zip(btoks, btoks[1:]):
             if a not in _BIGRAM_STOP and b not in _BIGRAM_STOP:
                 content_bigram_counts[f"{a} {b}"] += 1
+        for cl in re.split(r"[,;:()\[\]\"?!]+", seg):
+            ctoks = re.findall(r"[a-z][a-z\-]{1,}", cl)
+            for idx_c, tk in enumerate(ctoks):
+                h = _singular_noun(tk)
+                if h not in _CORE_MOD_NON_MOD and len(h) >= 3 and not h.endswith("ly"):
+                    core_noun_tf[h] += 1
+                    if idx_c > 0:
+                        m_tok = ctoks[idx_c - 1]
+                        if m_tok not in _CORE_MOD_NON_MOD and len(m_tok) >= 3 and not m_tok.endswith("ly"):
+                            core_noun_mod_counts[h][m_tok] += 1
+
+    # Closed-class discourse signals + pure statistical LM sentence tokens & echo_delta_pct
+    without_samples: list[dict[str, Any]] = []
+    because_open_samples: list[dict[str, Any]] = []
+    lm_sent_records: list[dict[str, Any]] = []
+    n_latin_abbr_sents = 0
+    main_sents_nc = [strip_citations_for_num_count(st, paper.citation_style, max_ref_num=paper.n_references)[0] for _, _, st, _, _, _, _ in sent_meta]
+    for (sec, pg, st, _, _, _, _), snc in zip(sent_meta, main_sents_nc):
+        if WITHOUT_CLAUSE_RE.search(snc):
+            without_samples.append({"page": pg, "section": sec, "quote": st[:170]})
+        if BECAUSE_OPENER_RE.search(snc):
+            because_open_samples.append({"page": pg, "section": sec, "quote": st[:170]})
+        if LATIN_ABBR_RE.search(st):
+            n_latin_abbr_sents += 1
+        lm_toks = tokenize_lm_sentence(snc)
+        if lm_toks:
+            lm_sent_records.append({"page": pg, "section": sec, "quote": st[:180], "tokens": lm_toks})
+    _n_ms = max(1, len(sent_meta))
+    without_sent_pct = round(len(without_samples) / _n_ms * 100.0, 2)
+    because_open_pct = round(len(because_open_samples) / _n_ms * 100.0, 2)
+    latin_abbr_sent_pct = round(n_latin_abbr_sents / _n_ms * 100.0, 2)
+    spelled_frac_hits = SPELLED_FRAC_RE.findall(main_no_cites)
+    spelled_frac_per_1000w = round(len(spelled_frac_hits) / n_main_words * 1000.0, 2)
+    echo_delta_pct = compute_echo_delta_pct([r["tokens"] for r in lm_sent_records])
 
     # Codex R1 mined syntactic cadence, anaphora continuity & preposition-naturalness features
     n_main_sents = max(1, len(sent_meta))
-    main_sents_nc = [strip_citations_for_num_count(st, paper.citation_style, max_ref_num=paper.n_references)[0] for _, _, st, _, _, _, _ in sent_meta]
     comma_pivot_samples = []
     for (sec, pg, st, _, _, _, _), snc in zip(sent_meta, main_sents_nc):
         if COMMA_PIVOT_RE.search(re.sub(r"\([^()]*\)", "", snc)):
@@ -1758,7 +1752,6 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
         "sent_concept_overload_pct": round(sum(1 for x in sent_concept_counts if x >= 4) / max(1, len(sent_concept_counts)) * 100, 2),
         "coined_terms_per_1000w": round(len(coined_term_set) / n_main_words * 1000, 2),
         "oneoff_term_pct": round(len(oneoff_terms) / max(1, len(coined_term_set)) * 100, 1) if coined_term_set else 0.0,
-        "synonym_cycling_index": synonym_cycling_idx,
         "mono_char_pct": round(mono_chars / n_main_chars * 100, 3),
         "mono_tokens_per_1000w": round(len(mono_tokens) / n_main_words * 1000, 2),
         "code_ident_per_1000w": round(len(code_idents) / n_main_words * 1000, 2),
@@ -1770,9 +1763,7 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
         "non_cite_parens_per_100w": round(len(substantive_parens) / n_main_words * 100, 2),
         "paren_char_share_pct": round(paren_chars / n_main_chars * 100, 2),
 
-        # Group C: Main-body defensive / statistical audit clutter
-        "defensive_prose_per_1000w": round(total_defensive_hits / n_main_words * 1000, 2),
-        "defensive_sent_pct": round(len(defensive_sents) / max(1, len(sent_meta)) * 100, 2),
+        # Group C: Main-body statistical audit notation clutter
         "stat_clutter_per_1000w": stat_clutter_per_1000w,
 
         # Group D: Figures, tables, prose-table echo & table heterogeneity
@@ -1800,6 +1791,7 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
         "table_colored_text_pct": round(float(np.mean([t.colored_text_pct for t in main_tables])), 2) if main_tables else np.nan,
         "table_hdr_dot_abbr_pct": round(float(np.mean(tab_hdr_dot_pcts)), 2) if tab_hdr_dot_pcts else np.nan,
         "table_cell_dot_abbr_pct": round(float(np.mean(tab_cell_dot_pcts)), 2) if tab_cell_dot_pcts else np.nan,
+        "table_row_paren_max_words": table_row_paren_max_words_val,
         "fig_words_mean": fig_words_mean,
         "fig_nums_mean": fig_nums_mean,
         "fig_dot_abbr_mean": fig_dot_abbr_mean,
@@ -1859,6 +1851,11 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
         "sec_func_word_min": sec_func_word_min,
         "sec_num_density_max": sec_num_density_max,
         "spelled_num_per_1000w": spelled_num_per_1000w,
+        "spelled_frac_per_1000w": spelled_frac_per_1000w,
+        "without_sent_pct": without_sent_pct,
+        "because_open_pct": because_open_pct,
+        "latin_abbr_sent_pct": latin_abbr_sent_pct,
+        "echo_delta_pct": echo_delta_pct,
         "aux_modal_alpha_pct": aux_modal_alpha_pct,
         "mean_alpha_word_len": mean_alpha_word_len,
         "causal_per_1000w": causal_per_1000w,
@@ -1891,10 +1888,7 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
         "vague_quant_per_1000w": vague_quant_per_1000w,
         "ngram8_dup_pct": ngram8_dup_pct,
         "dup_para_pct": dup_para_pct,
-        "abstract_agency_per_1000w": round(len(abstract_agency_hits) / n_main_words * 1000, 2),
         "triadic_list_per_1000w": round(len(triadic_hits) / n_main_words * 1000, 2),
-        "ai_cliche_per_1000w": round(len(cliche_hits) / n_main_words * 1000, 2),
-        "figurative_verb_per_1000w": round(len(fig_verb_hits) / n_main_words * 1000, 2),
         "prose_zlib_2k": prose_zlib_2k,
         "prose_zlib_clean_16k": prose_zlib_clean_16k,
         "mattr_100": _mattr_val,
@@ -1921,13 +1915,18 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
         "para_open_dump_samples": para_open_dump_samples,
         "abs_concl_shared_numbers": abs_concl_shared[:15],
         "table_dot_abbr_details": tab_dot_abbr_details,
+        "table_long_row_parens": table_long_row_parens[:12],
         "comma_pivot_samples": comma_pivot_samples[:12],
+        "without_samples": without_samples[:10],
+        "because_open_samples": because_open_samples[:10],
+        "lm_sent_records": lm_sent_records,
+        "spelled_frac_sample": collections.Counter(x.lower() for x in spelled_frac_hits).most_common(12),
         "degenerate_prose_flags": degenerate_prose_flags,
         "content_bigram_counts": dict(content_bigram_counts),
+        "core_noun_mod_counts": {h: dict(m) for h, m in core_noun_mod_counts.items() if sum(m.values()) >= 4},
+        "core_noun_tf": dict(core_noun_tf),
         "oneoff_terms_sample": oneoff_terms[:25],
-        "synonym_clusters": synonym_clusters[:5],
         "table_echoed_numbers_sample": sorted(echoed_unique)[:25],
-        "abstract_agency_sample": collections.Counter(abstract_agency_hits).most_common(15),
         "triadic_list_sample": triadic_hits[:10],
         "jumpy_paragraphs": jumpy_paras[:6],
         "mono_tokens_sample": collections.Counter(mono_tokens).most_common(20),
@@ -1943,8 +1942,6 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
             ],
             key=lambda d: -d["words"],
         )[:6],
-        "ai_cliche_top": collections.Counter(cliche_hits).most_common(15),
-        "figurative_verb_top": collections.Counter(fig_verb_hits).most_common(20),
         "tail_tackon_samples": tail_tackon_sents[:10],
         "modifier_stack_samples": collections.Counter(mod_stacks).most_common(20),
         "high_entropy_paras": high_entropy_paras[:8],
@@ -1965,165 +1962,173 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
     return {"metrics": metrics, "evidence": evidence}
 
 
-# Ordered metric metadata: (key, group, label, direction)
-# direction: "high_bad" (>P90 FAIL, >P75 WARN), "low_bad" (<P10 FAIL, <P25 WARN), "both" (<P10 or >P90 WARN)
+# Ordered metric metadata: (key, group, label, mode)
+# mode:
+#   "fidelity" — pure pre-2022 distributional fidelity (NO subjective directional stereotypes!):
+#                interior distributions (P10>0): FAIL at <P5 or >P95 (5%+5%=10% tail), WARN at <P10 or >P90;
+#                zero-inflated distributions (P10==0): FAIL at >P90 (10% upper tail), WARN at >P75 (>0).
+#                Extreme outliers (<=P2 or >=P98, or outside [min, max] of pre-2022 corpus) are spotlighted.
+#   "info"     — observational / topic-sensitive metric (reported for inspection, never gates).
 METRIC_SPECS = [
-    # A. Number load
-    ("abstract_words", "numbers", "Abstract length (words)", "high_bad"),
-    ("abstract_nums_per_100w", "numbers", "Abstract numeric density (/100w)", "high_bad"),
-    ("body_nums_per_100w", "numbers", "Main prose numeric density (/100w)", "high_bad"),
-    ("intro_nums_per_100w", "numbers", "Intro numeric density (/100w)", "high_bad"),
-    ("sent_num_p90", "numbers", "Sentence numeric count P90", "high_bad"),
-    ("sent_num_max", "numbers", "Max numbers in one sentence", "high_bad"),
-    ("sent_num_burst_rate", "numbers", "Sentences with >=4 numbers (%)", "high_bad"),
-    ("para_num_max", "numbers", "Max numbers in one paragraph", "high_bad"),
-    ("para_num_burst_rate", "numbers", "Paragraphs with >=10 numbers (%)", "high_bad"),
-    ("sec_num_density_max", "numbers", "Densest section numeric density (/100w)", "high_bad"),
-    ("spelled_num_per_1000w", "numbers", "Spelled-out percentages/decimals (/1000w)", "high_bad"),
-    # B. Concept load, coined/one-off terms, code primitives, synonym cycling, parens
-    ("sent_concepts_mean", "terms_code", "Mean concept/term units per sentence", "high_bad"),
-    ("sent_concepts_p90", "terms_code", "Sentence concept/term units P90", "high_bad"),
-    ("sent_concept_overload_pct", "terms_code", "Concept-overloaded sentences >=4 units (%)", "high_bad"),
-    ("unseen_bigram_per_1000w", "terms_code", "Implicit novel 2-word compounds (pre-2022 DF=0, /1000w)", "high_bad"),
-    ("unseen_rep_bigram_per_1000w", "terms_code", "Repeated novel 2-word compounds (>=2x, /1000w)", "high_bad"),
-    ("coined_terms_per_1000w", "terms_code", "Coined/marked terms (/1000w)", "high_bad"),
-    ("oneoff_term_pct", "terms_code", "One-off coined terms <=2 uses (%)", "high_bad"),
-    ("synonym_cycling_index", "terms_code", "Core-object synonym cycling (eff. labels)", "info"),
-    ("mono_char_pct", "terms_code", "Monospace/code font share (%)", "high_bad"),
-    ("mono_tokens_per_1000w", "terms_code", "Monospace tokens (/1000w)", "high_bad"),
-    ("code_ident_per_1000w", "terms_code", "Code-style identifiers (/1000w)", "high_bad"),
-    ("inline_bold_pct", "terms_code", "Inline bold share excl. lead-ins (%)", "high_bad"),
-    ("inline_bold_phrases_per_1000w", "terms_code", "Inline bold phrases (/1000w)", "high_bad"),
-    ("acronym_types_per_1000w", "terms_code", "Unique non-std acronyms (/1000w)", "high_bad"),
-    ("unexplained_acronym_rate", "terms_code", "Acronyms unexplained at 1st use (%)", "high_bad"),
-    ("hyphen_compound_per_1000w", "terms_code", "Hyphenated compounds (/1000w)", "high_bad"),
-    ("non_cite_parens_per_100w", "terms_code", "Non-citation parentheticals (/100w)", "high_bad"),
-    ("paren_char_share_pct", "terms_code", "Chars inside parentheticals (%)", "high_bad"),
-    # C. Main-body defensive / statistical audit clutter
-    ("defensive_prose_per_1000w", "defensive", "Main-body defensive hedging cues (/1000w)", "high_bad"),
-    ("defensive_sent_pct", "defensive", "Main-body sentences w/ defensive hedge (%)", "high_bad"),
-    ("stat_clutter_per_1000w", "defensive", "Main-body CI/P90/p-value/± clutter (/1000w)", "high_bad"),
-    # D. Figures, tables, prose-table echo & table heterogeneity
-    ("main_figures_count", "fig_table", "Main-body figures count", "both"),
-    ("main_tables_count", "fig_table", "Main-body tables count", "both"),
-    ("caption_words_mean", "fig_table", "Mean caption length (words)", "high_bad"),
-    ("caption_words_max", "fig_table", "Max caption length (words)", "high_bad"),
-    ("cap_word_share_pct", "fig_table", "Caption share of main+caption words (%)", "high_bad"),
-    ("caption_nums_per_cap", "fig_table", "Mean numbers per caption", "high_bad"),
-    ("caption_metric_dims_mean", "fig_table", "Distinct metric dims per caption", "high_bad"),
-    ("caption_metric_entropy_mean", "fig_table", "Caption metric-dim entropy (bits)", "high_bad"),
-    ("fig_subpanels_mean", "fig_table", "Mean subpanels per figure", "high_bad"),
-    ("table_cols_mean", "fig_table", "Mean columns per main table", "high_bad"),
-    ("table_cols_max", "fig_table", "Max columns in one main table", "high_bad"),
-    ("table_rows_mean", "fig_table", "Mean rows per main table", "high_bad"),
-    ("table_rows_max", "fig_table", "Max rows in one main table", "high_bad"),
-    ("table_cells_max", "fig_table", "Max cells in one main table", "high_bad"),
-    ("table_numeric_cells_mean", "fig_table", "Mean numeric cells per table", "high_bad"),
-    ("tab_cell_words_mean", "fig_table", "Mean alpha words per text cell in main tables", "high_bad"),
-    ("tab_long_cell_pct", "fig_table", "Main-table cells w/ >=6 prose words (%)", "high_bad"),
-    ("table_font_ratio", "fig_table", "Table median font / body font ratio", "low_bad"),
-    ("table_row_spacing_ratio", "fig_table", "Table row vertical spacing / font ratio", "low_bad"),
-    ("table_col_gap_p25_ratio", "fig_table", "Table column gap P25 / font ratio", "low_bad"),
-    ("table_n_fill_colors", "fig_table", "Distinct cell fill colors per table", "high_bad"),
-    ("table_colored_text_pct", "fig_table", "Colored text share in main tables (%)", "high_bad"),
-    ("table_hdr_dot_abbr_pct", "fig_table", "Table header cells w/ dot-abbr ('Fin.', %)", "high_bad"),
-    ("table_cell_dot_abbr_pct", "fig_table", "Table cells w/ dot-abbr (%)", "high_bad"),
-    ("fig_words_mean", "fig_table", "Mean words inside main figures", "high_bad"),
-    ("fig_nums_mean", "fig_table", "Mean numbers inside main figures", "high_bad"),
-    ("fig_dot_abbr_mean", "fig_table", "Mean dot-abbrs ('Tok.') inside main figs", "high_bad"),
-    ("table_num_echo_pct", "fig_table", "Main-table numbers echoed in prose (%)", "high_bad"),
-    ("prose_table_echo_per_1000w", "fig_table", "Prose regurgitations of table nums (/1000w)", "high_bad"),
-    ("table_metric_dims_mean", "fig_table", "Distinct metric dims mixed per table", "high_bad"),
-    ("table_metric_entropy_mean", "fig_table", "Table metric-dim entropy (bits)", "high_bad"),
-    # E. Citations & lineage
-    ("total_references", "citations", "Total references in bibliography", "low_bad"),
-    ("refs_per_main_page", "citations", "References per main-body page", "low_bad"),
-    ("cites_per_1000w", "citations", "In-text citations (/1000w)", "low_bad"),
-    ("cite_groups_per_1000w", "citations", "In-text citation groups (/1000w)", "low_bad"),
-    ("intro_cites_per_1000w", "citations", "Intro citation density (/1000w)", "low_bad"),
-    ("zero_cite_section_frac", "citations", "Non-concl. sections w/ 0 cites (%)", "high_bad"),
-    ("ref_median_age_yrs", "citations", "Median reference age (years)", "low_bad"),
-    ("ref_classic_5yr_pct", "citations", "Classic references >=5 yrs old (%)", "low_bad"),
-    ("ref_arxiv_pct", "citations", "arXiv preprint references (%)", "high_bad"),
-    ("ref_web_only_pct", "citations", "Non-venue web/URL references (%)", "high_bad"),
-    ("cite_laundry_list_pct", "citations", "Citation pile-ups >=4 refs in 1 group (%)", "high_bad"),
-    ("cite_max_group_size", "citations", "Max citations stacked in one group", "high_bad"),
-    ("narrative_cite_pct", "citations", "Narrative citations (Author (Yr), %)", "low_bad"),
-    ("cite_recite3_pct", "citations", "Core refs re-cited >=3x across body (%)", "low_bad"),
-    ("cite_gini", "citations", "Citation concentration across refs (Gini)", "low_bad"),
-    ("cite_top_sec_share_pct", "citations", "Citations locked in 1 top-level section (%)", "high_bad"),
-    ("cite_unique_ratio_pct", "citations", "Bibliography entries cited in main body (%)", "low_bad"),
-    ("rw_cite_share_pct", "citations", "Citations quarantined in Related Work (%)", "high_bad"),
-    # F. Rhythm, syntax, voice, coherence & lexical naturalness
-    ("sent_len_mean", "prose_ai", "Mean sentence length (words)", "both"),
-    ("sent_len_cv", "prose_ai", "Sentence length CV (std/mean)", "both"),
-    ("short_sent_frac", "prose_ai", "Short sentences <10w (%)", "high_bad"),
-    ("long_sent_frac", "prose_ai", "Overstuffed sentences >35w (%)", "high_bad"),
-    ("para_words_mean", "prose_ai", "Mean paragraph length (words)", "both"),
-    ("short_para_frac", "prose_ai", "Micro-paragraphs <40w (%)", "high_bad"),
-    ("colon_per_1000w", "prose_ai", "Prose colons (/1000w)", "high_bad"),
-    ("semicolon_per_1000w", "prose_ai", "Prose semicolons (/1000w)", "high_bad"),
-    ("emdash_per_1000w", "prose_ai", "Em/en dashes (/1000w)", "high_bad"),
-    ("list_para_frac", "prose_ai", "List-item paragraphs (%)", "high_bad"),
-    ("leadin_para_frac", "prose_ai", "Bold lead-in paragraphs (%)", "high_bad"),
-    ("participle_tail_per_1000w", "prose_ai", "Trailing participle clauses (/1000w)", "high_bad"),
-    ("sent_tail_tackon_pct", "prose_ai", "Sentences w/ tail tack-on (%)", "high_bad"),
-    ("modifier_stack_per_1000w", "prose_ai", "Stacked pre-nominal modifiers (/1000w)", "high_bad"),
-    ("para_metric_dims_mean", "prose_ai", "Mean metric dims mixed per para", "high_bad"),
-    ("para_multi_dim_pct", "prose_ai", "Paragraphs mixing >=4 metric dims (%)", "high_bad"),
-    ("para_metric_entropy_mean", "prose_ai", "Paragraph metric-dim entropy (bits)", "high_bad"),
-    ("para_local_coherence", "prose_ai", "Paragraph adjacent-sent coherence (TF-IDF)", "low_bad"),
-    ("para_jumpy_pct", "prose_ai", "Topic-jumping paragraphs (<0.05 cos, %)", "high_bad"),
-    ("contrastive_frame_per_1000w", "prose_ai", "Contrastive 'rather than/not just' (/1000w)", "high_bad"),
-    ("first_person_we_per_1000w", "prose_ai", "First-person active voice 'we/our' (/1000w)", "both"),
-    ("func_word_alpha_pct", "prose_ai", "Function-word breathing room (% alpha)", "low_bad"),
-    ("para_func_word_p10", "prose_ai", "Densest-paragraph breathing room P10 (% alpha)", "low_bad"),
-    ("para_func_word_iqr", "prose_ai", "Within-paper breathing-room spread IQR", "high_bad"),
-    ("sec_func_word_min", "prose_ai", "Worst-section breathing room (% alpha)", "low_bad"),
-    ("aux_modal_alpha_pct", "prose_ai", "Auxiliary/modal verb share (% alpha)", "low_bad"),
-    ("mean_alpha_word_len", "prose_ai", "Mean English word length (chars)", "high_bad"),
-    ("causal_per_1000w", "prose_ai", "Causal/reasoning connectives (/1000w)", "low_bad"),
-    ("signpost_per_1000w", "prose_ai", "Plain reader signposts (/1000w)", "low_bad"),
-    ("scoreboard_per_1000w", "prose_ai", "Scoreboard shorthand ('vs./pp/X/Y', /1000w)", "high_bad"),
-    ("decimal_num_pct", "prose_ai", "Prose numbers w/ decimal precision (%)", "high_bad"),
-    ("commas_per_sent", "prose_ai", "Mean commas per sentence", "high_bad"),
-    ("ge4_comma_sent_pct", "prose_ai", "Sentences w/ >=4 commas (%)", "high_bad"),
-    ("para_open_2num_pct", "prose_ai", "Paragraphs opening w/ >=2 numbers (%)", "high_bad"),
-    ("abs_concl_num_overlap", "prose_ai", "Exact numbers repeated Abstract->Conclusion", "high_bad"),
-    ("hotspot_sent_pct", "prose_ai", "Localized hotspot sentences (% of all sents)", "high_bad"),
-    ("comma_pivot_pct", "prose_ai", "Mid-sentence ', while/whereas/yet' pivots (%)", "high_bad"),
-    ("spatial_prep_pct", "prose_ai", "Spatial/metaphorical preposition share (%)", "high_bad"),
-    ("pronoun_opener_pct", "prose_ai", "Anaphoric pronoun openers 'It/This/They' (%)", "low_bad"),
-    ("bare_opener_pct", "prose_ai", "Bare determiner-less noun-phrase openers (%)", "high_bad"),
-    ("gerund_opener_pct", "prose_ai", "Gerund subject openers 'Evaluating...' (%)", "high_bad"),
-    ("copula_sent_pct", "prose_ai", "Plain 'is/are' explanatory clauses (%)", "low_bad"),
-    ("passive_be_per_1000w", "prose_ai", "Finite passive clauses (/1000w, observational)", "info"),
-    ("infinitive_to_per_1000w", "prose_ai", "Infinitive purpose clauses 'to <verb>' (/1000w)", "low_bad"),
-    ("end_appendix_pct", "prose_ai", "Sentences ending w/ '(Appendix X).' punt (%)", "high_bad"),
-    ("para_3to4_sent_pct", "prose_ai", "Cookie-cutter 3-4 sentence paragraphs (%)", "high_bad"),
-    ("indef_article_share_pct", "prose_ai", "Indefinite article share (a+an)/(a+an+the) (%)", "high_bad"),
-    ("coord_sent_pct", "prose_ai", "Sentences w/ coordinating conj. (and/or/but/yet, %)", "high_bad"),
-    ("nodet_sent_pct", "prose_ai", "Determiner-free >=6w sentences (%)", "high_bad"),
-    ("of_prep_share_pct", "prose_ai", "'of' share among prepositions (%, observational)", "info"),
-    ("fw_bigram_sim_pct", "prose_ai", "Adjacent-sent function-word bigram Jaccard (%, obs.)", "info"),
-    ("article_opener_pct", "prose_ai", "Sentences opening with 'The/A/An' (%, observational)", "info"),
-    ("para_first_shortest_pct", "prose_ai", "Paragraphs with strictly shortest 1st sentence (%, obs.)", "info"),
-    ("vague_quant_per_1000w", "prose_ai", "Non-exact quantifiers 'some/several/many' (/1000w, obs.)", "info"),
-    ("sec_head_words_mean", "macro_budget", "Mean words per top-level section heading", "high_bad"),
-    ("abstract_agency_per_1000w", "prose_ai", "Abstract-noun agency ('protocol enforces', /1000w)", "high_bad"),
-    ("triadic_list_per_1000w", "prose_ai", "Triadic 'X, Y, and Z' lists (/1000w)", "high_bad"),
-    ("ai_cliche_per_1000w", "prose_ai", "AI cliché / hype words (/1000w)", "high_bad"),
-    ("figurative_verb_per_1000w", "prose_ai", "Vivid/journalistic verbs (/1000w)", "high_bad"),
-    ("corpus_rare_verb_adj_per_1000w", "prose_ai", "Pre-2022 rare verbs/mods (<5% DF, /1000w)", "high_bad"),
-    ("vocab_surprisal_loo", "prose_ai", "Vocab surprisal vs pre-2022 Orals (LOO)", "high_bad"),
-    ("prose_zlib_2k", "prose_ai", "Prose compression ratio (2KB zlib-9, K-complexity)", "high_bad"),
-    ("prose_zlib_clean_16k", "prose_ai", "Clean prose compression ratio (16KB prefix zlib-9)", "high_bad"),
-    ("mattr_100", "prose_ai", "Lexical diversity MATTR-100", "both"),
-    # G. Macro section & visual allocation (NO appendix-size penalty)
-    ("intro_word_share_pct", "macro_budget", "Intro share of main-body words (%)", "both"),
-    ("rw_word_share_pct", "macro_budget", "Related Work share of main-body words (%)", "both"),
-    ("method_word_share_pct", "macro_budget", "Core Method share of main-body words (%)", "low_bad"),
-    ("eval_word_share_pct", "macro_budget", "Experiments/Eval share of main words (%)", "both"),
-    ("visuals_per_main_page", "macro_budget", "Main figures + tables per main page", "low_bad"),
-    ("display_eq_per_main_page", "macro_budget", "Display equations per main page", "both"),
+    # A. Number load & statistical clutter
+    ("abstract_words", "numbers", "Abstract length (words)", "fidelity"),
+    ("abstract_nums_per_100w", "numbers", "Abstract numeric density (/100w)", "fidelity"),
+    ("body_nums_per_100w", "numbers", "Main prose numeric density (/100w)", "fidelity"),
+    ("intro_nums_per_100w", "numbers", "Intro numeric density (/100w)", "fidelity"),
+    ("sent_num_p90", "numbers", "Sentence numeric count P90", "fidelity"),
+    ("sent_num_max", "numbers", "Max numbers in one sentence", "fidelity"),
+    ("sent_num_burst_rate", "numbers", "Sentences with >=4 numbers (%)", "fidelity"),
+    ("para_num_max", "numbers", "Max numbers in one paragraph", "fidelity"),
+    ("para_num_burst_rate", "numbers", "Paragraphs with >=10 numbers (%)", "fidelity"),
+    ("sec_num_density_max", "numbers", "Densest section numeric density (/100w)", "fidelity"),
+    ("stat_clutter_per_1000w", "numbers", "Main-body CI/P90/p-value/± clutter (/1000w)", "fidelity"),
+    ("spelled_num_per_1000w", "numbers", "Spelled-out percentages/decimals (/1000w)", "fidelity"),
+    ("spelled_frac_per_1000w", "numbers", "Spelled-out fractions/ratios ('three fifths', /1000w)", "fidelity"),
+    # B. Concept load, coined/one-off terms, code primitives & parentheticals
+    ("sent_concepts_mean", "terms_code", "Mean concept/term units per sentence", "fidelity"),
+    ("sent_concepts_p90", "terms_code", "Sentence concept/term units P90", "fidelity"),
+    ("sent_concept_overload_pct", "terms_code", "Concept-overloaded sentences >=4 units (%)", "fidelity"),
+    ("unseen_bigram_per_1000w", "terms_code", "Implicit novel 2-word compounds (pre-2022 DF=0, /1000w)", "fidelity"),
+    ("unseen_rep_bigram_per_1000w", "terms_code", "Repeated novel 2-word compounds (>=2x, /1000w)", "fidelity"),
+    ("coined_terms_per_1000w", "terms_code", "Coined/marked terms (/1000w)", "fidelity"),
+    ("oneoff_term_pct", "terms_code", "One-off coined terms <=2 uses (%)", "fidelity"),
+    ("tfidf_core_hapax_pct", "terms_code", "Core-concept one-off pre-modifier share (%)", "fidelity"),
+    ("mono_char_pct", "terms_code", "Monospace/code font share (%)", "fidelity"),
+    ("mono_tokens_per_1000w", "terms_code", "Monospace tokens (/1000w)", "fidelity"),
+    ("code_ident_per_1000w", "terms_code", "Code-style identifiers (/1000w)", "fidelity"),
+    ("inline_bold_pct", "terms_code", "Inline bold share excl. lead-ins (%)", "fidelity"),
+    ("inline_bold_phrases_per_1000w", "terms_code", "Inline bold phrases (/1000w)", "fidelity"),
+    ("acronym_types_per_1000w", "terms_code", "Unique non-std acronyms (/1000w)", "fidelity"),
+    ("unexplained_acronym_rate", "terms_code", "Acronyms unexplained at 1st use (%, obs.)", "info"),
+    ("hyphen_compound_per_1000w", "terms_code", "Hyphenated compounds (/1000w)", "fidelity"),
+    ("non_cite_parens_per_100w", "terms_code", "Non-citation parentheticals (/100w)", "fidelity"),
+    ("paren_char_share_pct", "terms_code", "Chars inside parentheticals (%)", "fidelity"),
+    # C. Figures, tables, prose-table echo & table geometry
+    ("main_figures_count", "fig_table", "Main-body figures count", "info"),
+    ("main_tables_count", "fig_table", "Main-body tables count", "info"),
+    ("caption_words_mean", "fig_table", "Mean caption length (words)", "fidelity"),
+    ("caption_words_max", "fig_table", "Max caption length (words)", "fidelity"),
+    ("cap_word_share_pct", "fig_table", "Caption share of main+caption words (%)", "fidelity"),
+    ("caption_nums_per_cap", "fig_table", "Mean numbers per caption", "fidelity"),
+    ("caption_metric_dims_mean", "fig_table", "Distinct metric dims per caption (obs.)", "info"),
+    ("caption_metric_entropy_mean", "fig_table", "Caption metric-dim entropy (bits, obs.)", "info"),
+    ("fig_subpanels_mean", "fig_table", "Mean subpanels per figure", "fidelity"),
+    ("table_cols_mean", "fig_table", "Mean columns per main table", "fidelity"),
+    ("table_cols_max", "fig_table", "Max columns in one main table", "fidelity"),
+    ("table_rows_mean", "fig_table", "Mean rows per main table", "fidelity"),
+    ("table_rows_max", "fig_table", "Max rows in one main table", "fidelity"),
+    ("table_cells_max", "fig_table", "Max cells in one main table", "fidelity"),
+    ("table_numeric_cells_mean", "fig_table", "Mean numeric cells per table", "fidelity"),
+    ("tab_cell_words_mean", "fig_table", "Mean alpha words per text cell in main tables", "fidelity"),
+    ("tab_long_cell_pct", "fig_table", "Main-table cells w/ >=6 prose words (%)", "fidelity"),
+    ("table_font_ratio", "fig_table", "Table median font / body font ratio", "fidelity"),
+    ("table_row_spacing_ratio", "fig_table", "Table row vertical spacing / font ratio", "fidelity"),
+    ("table_col_gap_p25_ratio", "fig_table", "Table column gap P25 / font ratio", "fidelity"),
+    ("table_n_fill_colors", "fig_table", "Distinct cell fill colors per table", "fidelity"),
+    ("table_colored_text_pct", "fig_table", "Colored text share in main tables (%)", "fidelity"),
+    ("table_hdr_dot_abbr_pct", "fig_table", "Table header cells w/ dot-abbr ('Fin.', %)", "fidelity"),
+    ("table_cell_dot_abbr_pct", "fig_table", "Table cells w/ dot-abbr (%)", "fidelity"),
+    ("table_row_paren_max_words", "fig_table", "Max words inside table row-label parens (obs.)", "info"),
+    ("fig_words_mean", "fig_table", "Mean words inside main figures", "fidelity"),
+    ("fig_nums_mean", "fig_table", "Mean numbers inside main figures", "fidelity"),
+    ("fig_dot_abbr_mean", "fig_table", "Mean dot-abbrs ('Tok.') inside main figs", "fidelity"),
+    ("table_num_echo_pct", "fig_table", "Main-table numbers echoed in prose (%)", "fidelity"),
+    ("prose_table_echo_per_1000w", "fig_table", "Prose regurgitations of table nums (/1000w)", "fidelity"),
+    ("table_metric_dims_mean", "fig_table", "Distinct metric dims mixed per table (obs.)", "info"),
+    ("table_metric_entropy_mean", "fig_table", "Table metric-dim entropy (bits, obs.)", "info"),
+    # D. Citations & lineage
+    ("total_references", "citations", "Total references in bibliography", "fidelity"),
+    ("refs_per_main_page", "citations", "References per main-body page", "fidelity"),
+    ("cites_per_1000w", "citations", "In-text citations (/1000w)", "fidelity"),
+    ("cite_groups_per_1000w", "citations", "In-text citation groups (/1000w)", "fidelity"),
+    ("intro_cites_per_1000w", "citations", "Intro citation density (/1000w)", "fidelity"),
+    ("zero_cite_section_frac", "citations", "Non-concl. sections w/ 0 cites (%)", "fidelity"),
+    ("ref_median_age_yrs", "citations", "Median reference age (years)", "fidelity"),
+    ("ref_classic_5yr_pct", "citations", "Classic references >=5 yrs old (%)", "fidelity"),
+    ("ref_arxiv_pct", "citations", "arXiv preprint references (%)", "fidelity"),
+    ("ref_web_only_pct", "citations", "Non-venue web/URL references (%)", "fidelity"),
+    ("cite_laundry_list_pct", "citations", "Citation pile-ups >=4 refs in 1 group (%)", "fidelity"),
+    ("cite_max_group_size", "citations", "Max citations stacked in one group", "fidelity"),
+    ("narrative_cite_pct", "citations", "Narrative citations (Author (Yr), %)", "fidelity"),
+    ("cite_recite3_pct", "citations", "Core refs re-cited >=3x across body (%)", "fidelity"),
+    ("cite_gini", "citations", "Citation concentration across refs (Gini)", "fidelity"),
+    ("cite_top_sec_share_pct", "citations", "Citations locked in 1 top-level section (%)", "fidelity"),
+    ("cite_unique_ratio_pct", "citations", "Bibliography entries cited in main body (%)", "fidelity"),
+    ("rw_cite_share_pct", "citations", "Citations quarantined in Related Work (%)", "fidelity"),
+    # E. Rhythm, closed-class syntax, local chaining & corpus LM (ZERO hardcoded open-class blacklists!)
+    ("sent_len_mean", "prose_ai", "Mean sentence length (words)", "fidelity"),
+    ("sent_len_std", "prose_ai", "Sentence length std dev (rhythm variety, words)", "fidelity"),
+    ("sent_len_cv", "prose_ai", "Sentence length CV (std/mean)", "fidelity"),
+    ("short_sent_frac", "prose_ai", "Short sentences <10w (%)", "fidelity"),
+    ("long_sent_frac", "prose_ai", "Long analytical sentences >35w (%)", "fidelity"),
+    ("para_words_mean", "prose_ai", "Mean paragraph length (words)", "fidelity"),
+    ("para_words_std", "prose_ai", "Paragraph length std dev (rhythm variety, words)", "fidelity"),
+    ("short_para_frac", "prose_ai", "Short paragraphs <40w (%)", "fidelity"),
+    ("colon_per_1000w", "prose_ai", "Prose colons (/1000w)", "fidelity"),
+    ("semicolon_per_1000w", "prose_ai", "Prose semicolons (/1000w)", "fidelity"),
+    ("emdash_per_1000w", "prose_ai", "Em/en dashes (/1000w)", "fidelity"),
+    ("list_para_frac", "prose_ai", "List-item paragraphs (%)", "fidelity"),
+    ("leadin_para_frac", "prose_ai", "Bold lead-in paragraphs (%)", "fidelity"),
+    ("participle_tail_per_1000w", "prose_ai", "Trailing participle clauses (/1000w)", "fidelity"),
+    ("sent_tail_tackon_pct", "prose_ai", "Sentences w/ tail tack-on (%)", "fidelity"),
+    ("modifier_stack_per_1000w", "prose_ai", "Stacked pre-nominal modifiers (/1000w)", "fidelity"),
+    ("para_metric_dims_mean", "prose_ai", "Mean metric dims mixed per para (obs.)", "info"),
+    ("para_multi_dim_pct", "prose_ai", "Paragraphs mixing >=4 metric dims (%, obs.)", "info"),
+    ("para_metric_entropy_mean", "prose_ai", "Paragraph metric-dim entropy (bits, obs.)", "info"),
+    ("para_local_coherence", "prose_ai", "Paragraph adjacent-sent coherence (TF-IDF)", "fidelity"),
+    ("para_jumpy_pct", "prose_ai", "Topic-jumping paragraphs (<0.05 cos, %)", "fidelity"),
+    ("echo_delta_pct", "prose_ai", "Local content-word chaining t-1 minus t-5 (pp)", "fidelity"),
+    ("contrastive_frame_per_1000w", "prose_ai", "Contrastive 'rather than/not just' (/1000w)", "fidelity"),
+    ("first_person_we_per_1000w", "prose_ai", "First-person active voice 'we/our' (/1000w)", "fidelity"),
+    ("func_word_alpha_pct", "prose_ai", "Function-word breathing room (% alpha)", "fidelity"),
+    ("para_func_word_p10", "prose_ai", "Densest-paragraph breathing room P10 (% alpha)", "fidelity"),
+    ("para_func_word_iqr", "prose_ai", "Within-paper breathing-room spread IQR", "fidelity"),
+    ("sec_func_word_min", "prose_ai", "Worst-section breathing room (% alpha)", "fidelity"),
+    ("aux_modal_alpha_pct", "prose_ai", "Auxiliary/modal verb share (% alpha)", "fidelity"),
+    ("mean_alpha_word_len", "prose_ai", "Mean English word length (chars)", "fidelity"),
+    ("causal_per_1000w", "prose_ai", "Causal/reasoning connectives (/1000w)", "fidelity"),
+    ("signpost_per_1000w", "prose_ai", "Plain reader signposts (/1000w)", "fidelity"),
+    ("scoreboard_per_1000w", "prose_ai", "Scoreboard shorthand ('vs./pp/X/Y', /1000w)", "fidelity"),
+    ("decimal_num_pct", "prose_ai", "Prose numbers w/ decimal precision (%)", "fidelity"),
+    ("commas_per_sent", "prose_ai", "Mean commas per sentence", "fidelity"),
+    ("ge4_comma_sent_pct", "prose_ai", "Sentences w/ >=4 commas (%)", "fidelity"),
+    ("para_open_2num_pct", "prose_ai", "Paragraphs opening w/ >=2 numbers (%)", "fidelity"),
+    ("abs_concl_num_overlap", "prose_ai", "Exact numbers repeated Abstract->Conclusion", "fidelity"),
+    ("hotspot_sent_pct", "prose_ai", "Localized hotspot sentences (% of all sents)", "info"),
+    ("comma_pivot_pct", "prose_ai", "Mid-sentence ', while/whereas/yet' pivots (%)", "fidelity"),
+    ("spatial_prep_pct", "prose_ai", "Spatial/metaphorical preposition share (%)", "fidelity"),
+    ("pronoun_opener_pct", "prose_ai", "Anaphoric pronoun openers 'It/This/They' (%)", "fidelity"),
+    ("bare_opener_pct", "prose_ai", "Bare determiner-less noun-phrase openers (%)", "fidelity"),
+    ("gerund_opener_pct", "prose_ai", "Gerund subject openers 'Evaluating...' (%)", "fidelity"),
+    ("copula_sent_pct", "prose_ai", "Plain 'is/are' explanatory clauses (%)", "fidelity"),
+    ("passive_be_per_1000w", "prose_ai", "Finite passive clauses (/1000w)", "fidelity"),
+    ("infinitive_to_per_1000w", "prose_ai", "Infinitive purpose clauses 'to <verb>' (/1000w)", "fidelity"),
+    ("end_appendix_pct", "prose_ai", "Sentences ending w/ '(Appendix X).' punt (%)", "fidelity"),
+    ("para_3to4_sent_pct", "prose_ai", "3-4 sentence paragraphs (%)", "fidelity"),
+    ("indef_article_share_pct", "prose_ai", "Indefinite article share (a+an)/(a+an+the) (%)", "fidelity"),
+    ("coord_sent_pct", "prose_ai", "Sentences w/ coordinating conj. (and/or/but/yet, %)", "fidelity"),
+    ("nodet_sent_pct", "prose_ai", "Determiner-free >=6w sentences (%)", "fidelity"),
+    ("of_prep_share_pct", "prose_ai", "'of' share among prepositions (%)", "fidelity"),
+    ("fw_bigram_sim_pct", "prose_ai", "Adjacent-sent function-word bigram Jaccard (%)", "fidelity"),
+    ("article_opener_pct", "prose_ai", "Sentences opening with 'The/A/An' (%)", "fidelity"),
+    ("para_first_shortest_pct", "prose_ai", "Paragraphs with strictly shortest 1st sentence (%)", "fidelity"),
+    ("vague_quant_per_1000w", "prose_ai", "Non-exact quantifiers 'some/several/many' (/1000w)", "fidelity"),
+    ("without_sent_pct", "prose_ai", "Sentences w/ 'without <word>' qualifiers (%)", "fidelity"),
+    ("because_open_pct", "prose_ai", "Sentences opening with 'Because ...' (%)", "fidelity"),
+    ("latin_abbr_sent_pct", "prose_ai", "Sentences w/ 'e.g./i.e./etc./vs.' (%)", "fidelity"),
+    ("triadic_list_per_1000w", "prose_ai", "Triadic 'X, Y, and Z' lists (/1000w)", "fidelity"),
+    ("word_lm_h2", "prose_ai", "Pre-2022 word-bigram LM cross-entropy (bits/tok, LOO)", "fidelity"),
+    ("word_lm_sent_sd", "prose_ai", "Pre-2022 word-bigram LM sentence std dev (bits)", "fidelity"),
+    ("vocab_surprisal_loo", "prose_ai", "Pre-2022 unigram vocab surprisal (LOO)", "fidelity"),
+    ("prose_zlib_2k", "prose_ai", "Prose compression ratio (2KB zlib-9, K-complexity)", "fidelity"),
+    ("prose_zlib_clean_16k", "prose_ai", "Clean prose compression ratio (16KB prefix zlib-9)", "fidelity"),
+    ("mattr_100", "prose_ai", "Lexical diversity MATTR-100", "fidelity"),
+    # F. Macro section & visual allocation (NO appendix-size penalty)
+    ("sec_head_words_mean", "macro_budget", "Mean words per top-level section heading", "fidelity"),
+    ("intro_word_share_pct", "macro_budget", "Intro share of main-body words (%)", "info"),
+    ("rw_word_share_pct", "macro_budget", "Related Work share of main-body words (%)", "info"),
+    ("method_word_share_pct", "macro_budget", "Core Method share of main-body words (%)", "info"),
+    ("eval_word_share_pct", "macro_budget", "Experiments/Eval share of main words (%)", "info"),
+    ("visuals_per_main_page", "macro_budget", "Main figures + tables per main page", "info"),
+    ("display_eq_per_main_page", "macro_budget", "Display equations per main page", "info"),
 ]

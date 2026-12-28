@@ -31,6 +31,8 @@ RULE_BATCHES = [
             ("NP.2", "Contribution-to-evidence alignment: flag Introduction contributions or major claims that lack corresponding experimental evidence, contradict reported numbers/tables, or exaggerate directional trends."),
             ("NP.3", "Figure & table insight: flag main-body figures/tables that appear decorative or dump raw numbers without supporting a clear takeaway or reader insight in the surrounding prose."),
             ("NP.4", "Natural story arc without forced hype: flag sections that either read as an unmotivated technical dump OR try too hard to manufacture artificial drama instead of letting concrete technical tension drive the narrative."),
+            ("NP.5", "Dropped conditions, causal leaps & incompatible denominators: flag Abstract/Intro/Results summary sentences that omit a required scoring condition stated elsewhere (e.g., claiming a ranking reverses without stating the gating rule), mix incompatible denominators into a single range, or use 'Because <X>, <Y>' where Y does not logically follow from X."),
+            ("NP.6", "Undefined forward-references & component naming drift: flag bare definite references (e.g., 'the filter', 'the scheduler') used before defining them for the reader, or the same core system component cycling through inconsistent labels across sections (e.g., 'context index' vs 'index pointer' vs 'history link')."),
         ],
     },
     {
@@ -58,7 +60,7 @@ RULE_BATCHES = [
         "batch_id": "terminology_syntax_voice",
         "title": "Per-Sentence Concept Load, Implicit Jargon, Sentence Tails & Lexical Naturalness",
         "rules": [
-            ("G.1-term", "Concept overload inside single sentences, unnecessary new terminology, unexplained implicit compound concepts (e.g., 'staged attack', 'static realism') that make human readers pause, leaked codebase primitives, or cycling synonyms for ordinary nouns."),
+            ("G.1-term", "Concept overload inside single sentences, unnecessary new terminology, unexplained implicit compound concepts (e.g., 'staged filter', 'static fidelity') that make human readers pause, leaked codebase primitives, or cycling synonyms for ordinary nouns."),
             ("AI.verb", "Unnatural, overly vivid, or concrete-imagery verbs where human pre-2022 authors use plain abstract technical verbs (e.g., 'carried/consumed/anchored/outpaced/unlocked/harvested/posts' instead of 'transferred/used/exceeded/achieved')."),
             ("AI.tail", "Sentence-tail tack-ons and parenthetical stuffing: sentences overloaded with trailing parentheticals (...), trailing caveat clauses (, whereas/while/although...), or trailing participial summaries (, highlighting/confirming/yielding...)."),
             ("AI.mod", "Stacked pre-nominal modifiers / qualifier chains and dense compound jargon that make human readers dizzy."),

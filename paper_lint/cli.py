@@ -1,8 +1,8 @@
-"""Unified CLI entry point for paper-lint v1.0.0 (offline-first by default).
+"""Unified CLI entry point for paper-lint v1.1.0 (offline-first by default).
 
 Aggregates:
   - figure_lint  (Pillar 1: 312-fig directional LOO style lint + anti-bypass + cross-fig consistency)
-  - writing_lint (Pillar 2: pre-2022 Oral/Spotlight statistics, implicit compound bigrams, 9-family scorecard)
+  - writing_lint (Pillar 2: pre-2022 Oral/Spotlight pure two-sided distributional fidelity, word-bigram LM & 8-family scorecard)
   - zlab_lint    (Pillar 3: multi-file TeX/BibTeX/layout/typography + TeX<->PDF integrity)
   - llm_lint     (Optional `--llm` chunked, quote-verified semantic enhancer)
 
@@ -28,9 +28,12 @@ from .tex_utils import TexProject, load_tex_project
 from .writing_lint import (
     compare_against_reference,
     compute_bigram_novelty,
+    compute_core_term_variants,
     compute_corpus_lexical_rarity,
     evaluate_orthogonal_families,
     extract_text_metrics,
+    load_word_lm,
+    score_word_lm,
 )
 from .zlab_lint import run_zlab_checks
 
@@ -158,18 +161,19 @@ def compute_verdict(
         ]
         blockers.append(f"Layer 1b (`figure_lint`): {fig_counts['main_fail']} main-body figure FAIL(s): {', '.join(bad_names[:5])}.")
 
-    # 3. Layer 3 Orthogonal Family Pass Gate (strict LOO calibrated on 119 pre-ChatGPT papers: 79.0% pass <=2, 92.4% pass <=3)
+    # 3. Layer 3 Orthogonal Family Pass Gate (pure two-sided [P5,P95] distributional fidelity, zero wordlists)
     fam_eval = ts_block.get("orthogonal_families", {})
     n_fam_fail = fam_eval.get("n_families_fail", 0)
+    n_fam_tot = fam_eval.get("n_families_total", 8)
     if ts_block.get("enabled") and n_fam_fail >= 3:
         bad_fams = [f["name"] for f in fam_eval.get("families", []) if f["status"] == "FAIL"]
         blockers.append(
-            f"Layer 3 (9-Family Writing Profile): {n_fam_fail}/9 orthogonal families severely outside pre-2022 P10-P90 "
+            f"Layer 3 ({n_fam_tot}-Family Distributional Fidelity): {n_fam_fail}/{n_fam_tot} orthogonal families outside pre-2022 [P5, P95] "
             f"(gate allows <=2): {', '.join(bad_fams)}."
         )
     elif ts_block.get("enabled") and n_fam_fail > 0:
         bad_fams = [f["name"] for f in fam_eval.get("families", []) if f["status"] == "FAIL"]
-        warnings_list.append(f"{n_fam_fail}/9 writing families outside pre-2022 P10-P90: {', '.join(bad_fams)}.")
+        warnings_list.append(f"{n_fam_fail}/{n_fam_tot} writing families outside pre-2022 [P5, P95]: {', '.join(bad_fams)}.")
 
     if coverage["source_mode"] == "pdf_only":
         warnings_list.append("PDF-only run: LaTeX source, BibTeX, and single-figure vector checks were NOT run.")
@@ -285,6 +289,7 @@ def lint_paper(
     ref_stats_path = _data_file("ref_stats.json")
     ref_vocab_path = _data_file("ref_vocab.json")
     ref_bigrams_path = _data_file("ref_bigrams.json.gz")
+    ref_word_lm_path = _data_file("ref_word_lm.txt.gz")
 
     ts_block: dict[str, Any] = {
         "enabled": "writing" in active,
@@ -325,11 +330,17 @@ def lint_paper(
                 )
                 ts_raw["metrics"].update({
                     "corpus_rare_word_pct": lr["corpus_rare_word_pct"],
-                    "corpus_rare_verb_adj_per_1000w": lr["corpus_rare_verb_adj_per_1000w"],
                     "corpus_unseen_types_per_1000w": lr["corpus_unseen_types_per_1000w"],
                     "vocab_surprisal_loo": lr["vocab_surprisal_loo"],
                 })
-                ts_raw["evidence"]["top_rare_verb_adj_words"] = lr["top_rare_verb_adj_words"]
+                ctv = compute_core_term_variants(
+                    ts_raw["evidence"].get("core_noun_mod_counts", {}),
+                    ts_raw["evidence"].get("core_noun_tf", {}),
+                    ref_vocab,
+                    is_in_ref_corpus=False,
+                )
+                ts_raw["metrics"]["tfidf_core_hapax_pct"] = ctv["tfidf_core_hapax_pct"]
+                ts_raw["evidence"]["core_term_variants"] = ctv["core_term_variants"]
 
             if ref_bigrams:
                 bn = compute_bigram_novelty(
@@ -344,9 +355,21 @@ def lint_paper(
                 })
                 ts_raw["evidence"]["top_unseen_bigrams"] = bn["top_unseen_bigrams"]
 
+            if ref_word_lm_path.exists():
+                wlm_data = load_word_lm(ref_word_lm_path)
+                wlm = score_word_lm(ts_raw["evidence"].get("lm_sent_records", []), wlm_data, is_in_ref_corpus=False)
+                ts_raw["metrics"]["word_lm_h2"] = wlm["word_lm_h2"]
+                ts_raw["metrics"]["word_lm_sent_sd"] = wlm["word_lm_sent_sd"]
+                ts_raw["evidence"]["top_surprising_sents"] = wlm["top_surprising_sents"]
+
             # Attach exact file.tex:line source locators to Layer 2 hotspots when TeX is available
             if tex_proj:
-                for key_list in ("sentence_hotspots", "defensive_prose_samples", "high_entropy_paras", "para_open_dump_samples", "caption_hotspots", "table_echo_sentences", "comma_pivot_samples"):
+                for key_list in (
+                    "sentence_hotspots", "defensive_prose_samples", "high_entropy_paras",
+                    "para_open_dump_samples", "caption_hotspots", "table_echo_sentences",
+                    "comma_pivot_samples", "without_samples", "because_open_samples",
+                    "top_surprising_sents",
+                ):
                     for item in ts_raw["evidence"].get(key_list, []):
                         q = item.get("quote", "")
                         if q:
@@ -358,6 +381,9 @@ def lint_paper(
             # Remove bulky internal frequency maps uniformly (for both MD+JSON and JSON-only modes!)
             ts_raw["evidence"].pop("lower_word_counts", None)
             ts_raw["evidence"].pop("content_bigram_counts", None)
+            ts_raw["evidence"].pop("core_noun_mod_counts", None)
+            ts_raw["evidence"].pop("core_noun_tf", None)
+            ts_raw["evidence"].pop("lm_sent_records", None)
 
             comparisons = compare_against_reference(ts_raw["metrics"], ref_stats, group_key=ref_slice)
             ortho_fams = evaluate_orthogonal_families(comparisons)
@@ -426,7 +452,7 @@ def lint_paper(
     verdict = compute_verdict(parsed, coverage, zlab_res, fig_res, ts_block, llm_res)
 
     result = {
-        "version": "1.0.0",
+        "version": "1.1.0",
         "verdict": verdict,
         "coverage": coverage,
         "paper": {
@@ -457,7 +483,7 @@ def lint_paper(
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="paper-lint",
-        description="Offline-first academic paper linter v1.0.0: figure_lint + writing_lint (pre-2022 Orals) + zlab_lint + optional --llm.",
+        description="Offline-first academic paper linter v1.1.0: figure_lint + writing_lint (pre-2022 Orals) + zlab_lint + optional --llm.",
     )
     ap.add_argument("target", help="Paper directory (containing main.pdf/main.tex) or compiled PDF path")
     ap.add_argument("--name", help="Display name for the paper in reports")
@@ -534,7 +560,7 @@ def main(argv: list[str] | None = None) -> int:
         f"mode={res['coverage']['source_mode']} | "
         f"L1: main_fig={fc.get('main_fail',0)}F/{fc.get('main_warn',0)}W(of {fc.get('main_total',0)}) zlab={zl['FAIL']}F/{zl['WARN']}W | "
         f"L2: {n_hot_s} hotspot sents, {n_hot_ct} caps/tabs | "
-        f"L3({args.slice}, n={res['coverage']['slice_n']}): {ofam.get('n_families_fail',0)}/{ofam.get('n_families_total',9)} families FAIL",
+        f"L3({args.slice}, n={res['coverage']['slice_n']}): {ofam.get('n_families_fail',0)}/{ofam.get('n_families_total',8)} families FAIL (extreme={ofam.get('n_extreme_total',0)})",
         file=sys.stderr,
     )
     if args.strict:

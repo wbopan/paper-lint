@@ -197,6 +197,7 @@ class TableItem:
     cell_text: str = ""
     header_cells: list[str] = dataclasses.field(default_factory=list)
     all_text_cells: list[str] = dataclasses.field(default_factory=list)
+    row_labels: list[str] = dataclasses.field(default_factory=list)
     numeric_values: list[str] = dataclasses.field(default_factory=list)
 
 
@@ -444,11 +445,16 @@ def extract_clean_lines(
                     st_line_preview = " ".join(sp["text"].strip() for sp in l["spans"] if sp["text"].strip())
                     is_protected_head = (
                         len(st_line_preview) <= 85
+                        and s["size"] >= body_sz - 0.4
                         and (
                             INTRO_UNNUM_RE.match(st_line_preview)
                             or REF_HEAD_RE.match(st_line_preview)
                             or ABSTRACT_HEAD_RE.match(st_line_preview)
-                            or (re.match(r"^\d+\.?\s+[A-Z]", st_line_preview) and (is_bold_span(s) or s["size"] >= body_sz + 0.5 or st_line_preview.isupper()))
+                            or (is_bold_span(s) and s["size"] >= body_sz + 0.5)
+                            or (
+                                re.match(r"^(?:[1-9]\d*(?:\.\d+)*|[IVX]+)\.?\s+[A-Z]", st_line_preview)
+                                and (is_bold_span(s) or s["size"] >= body_sz + 0.5 or st_line_preview.isupper())
+                            )
                         )
                     )
                     if not is_protected_head:
@@ -547,10 +553,28 @@ def extract_clean_lines(
                     spans=grp,
                 ))
 
-    # Sort lines: full-width top items (y < 0.35*H), then col 0 top-to-bottom, then col 1 top-to-bottom, then full-width bottom items
+    # On Page 1 of 2-column papers, find the vertical start of Abstract / Section 1 so right-column author
+    # blocks above the body never sort after column-0 Introduction lines and leak into main_core.
+    p1_banner_y_cut = 0.0
+    if is_two_col and page.number == 0:
+        cand_ys = [
+            ln.y0 for ln in raw_lines
+            if ln.y0 < 0.60 * H and (
+                ABSTRACT_HEAD_RE.match(ln.text.strip())
+                or re.match(r"^Abstract\s*[:.—–\-]\s*\S", ln.text.strip(), re.I)
+                or INTRO_UNNUM_RE.match(ln.text.strip())
+                or re.match(r"^(?:1|I)\.?\s+Introduction\b", ln.text.strip(), re.I)
+            )
+        ]
+        if cand_ys:
+            p1_banner_y_cut = min(cand_ys)
+
+    # Sort lines: full-width top items (and Page-1 author blocks above Abstract/Intro), then col 0, col 1, bottom
     def sort_key(ln: CleanLine):
         if not is_two_col:
             return (0, round(ln.y0, 1), round(ln.x0, 1))
+        if p1_banner_y_cut > 0 and ln.y1 <= p1_banner_y_cut - 2.0:
+            return (-1, round(ln.y0, 1), round(ln.x0, 1))
         if ln.col == -1:
             return (-1 if ln.y0 < 0.45 * H else 2, round(ln.y0, 1), round(ln.x0, 1))
         return (ln.col, round(ln.y0, 1), round(ln.x0, 1))
@@ -619,6 +643,8 @@ def find_table_and_figure_regions(
         sz_c = collections.Counter()
         bold_ch = 0
         tot_ch = 0
+        first_span_bold = False
+        got_first = False
         for l in b.get("lines", []):
             ks = [s for s in l["spans"] if not is_margin_line_number(s, W, H) and s["text"].strip()]
             if not ks:
@@ -631,7 +657,11 @@ def find_table_and_figure_regions(
                 n_ch = len(s["text"].strip())
                 sz_c[round(s["size"], 1)] += n_ch
                 tot_ch += n_ch
-                if (s.get("flags", 0) & 16) or ("bold" in s.get("font", "").lower()) or ("bx" in s.get("font", "").lower()):
+                s_bold = bool((s.get("flags", 0) & 16) or ("bold" in s.get("font", "").lower()) or ("bx" in s.get("font", "").lower()) or ("medi" in s.get("font", "").lower()))
+                if not got_first:
+                    first_span_bold = s_bold
+                    got_first = True
+                if s_bold:
                     bold_ch += n_ch
         if not lines_txt or x1 <= x0:
             continue
@@ -643,24 +673,32 @@ def find_table_and_figure_regions(
             "first_line": lines_txt[0].strip(),
             "size": dom_sz,
             "bold": bold_ch >= 0.7 * max(1, tot_ch),
+            "first_span_bold": first_span_bold,
             "n_lines": len(lines_txt),
         })
 
     # Find caption blocks
     fig_caps = []
     tab_caps = []
+    alg_caps = []
     for bi in blocks_info:
         m = CAPTION_START_RE.match(bi["text"])
         if not m:
             continue
-        # Reject inline prose sentences like "Figure 1 shows that..." unless it actually has a separator (: or .) right after number
         raw_start = bi["text"][:40]
-        if not re.match(r"^(Figure|Fig\.|Table|Tab\.|Algorithm|Listing)\s*[A-Z]?\d+[a-z]?\s*[:.\-—–]", raw_start, re.I):
+        has_sep = bool(re.match(r"^(Figure|Fig\.|Table|Tab\.|Algorithm|Listing)\s*[A-Z]?\d+[a-z]?\s*[:.\-—–]", raw_start, re.I))
+        after_raw = bi["text"][m.end():].strip()
+        after = after_raw.lower()
+        # Reject inline prose sentences like "Figure 1 shows that..." or "Table 4 reports..."
+        if re.match(r"^(shows|presents|summarizes|reports|compares|lists|illustrates|depicts|displays|demonstrates|gives|provides|contains|highlights|plots)\b", after):
             continue
-        # Also reject if it says "Table 1 shows..." (prose sentence starting with Table 1)
-        after = bi["text"][m.end():].strip().lower()
-        if re.match(r"^(shows|presents|summarizes|reports|compares|lists|illustrates|depicts|displays|demonstrates|gives|provides|contains|highlights)\b", after):
-            continue
+        if not has_sep:
+            # Allow modern colon-less captions ("Figure 1 A decision fork...", "Algorithm 1 A single round...")
+            # ONLY when the caption label is bold or smaller than body font AND not followed by a prose verb/preposition/paren.
+            if not (bi["first_span_bold"] or bi["size"] <= body_sz - 0.5):
+                continue
+            if not after_raw or re.match(r"^(\(|is\b|are\b|was\b|were\b|has\b|have\b|can\b|will\b|may\b|in\b|and\b|or\b|for\b|of\b|with\b|from\b|to\b|also\b|further\b|then\b|at\b|on\b|by\b)", after):
+                continue
         kind_raw = m.group(1).lower()
         kind = (
             "figure" if kind_raw.startswith("fig")
@@ -678,11 +716,13 @@ def find_table_and_figure_regions(
             fig_caps.append(cap)
         elif kind == "table":
             tab_caps.append(cap)
+        else:
+            alg_caps.append(cap)
 
-    # Step 2: Detect tables using horizontal drawing rules (booktabs / hline / shline)
-    # Only run get_cdrawings() when a table caption is present on this page AND PDF isn't a vector-bomb (>10MB)
+    # Step 2: Detect tables & algorithm boxes using horizontal drawing rules (booktabs / hline / shline)
+    # Only run get_cdrawings() when a table/algorithm caption is present on this page AND PDF isn't a vector-bomb (>10MB)
     drawings = []
-    if tab_caps:
+    if tab_caps or alg_caps:
         try:
             stream_bytes = len(page.read_contents())
             xobjs = page.get_xobjects()
@@ -693,9 +733,10 @@ def find_table_and_figure_regions(
         if stream_bytes < 500_000 and not has_huge_xobj:
             drawings = page.get_cdrawings()
     h_rules = []
+    min_rule_w = (0.22 * W) if is_two_col else (0.30 * W)
     for d in drawings:
         r = pymupdf.Rect(d["rect"])
-        if r.height <= 3.0 and r.width >= (0.30 * W):
+        if r.height <= 3.0 and r.width >= min_rule_w:
             h_rules.append(r)
 
     # Group h_rules that share similar x-span and are within vertical distance of a table caption
@@ -735,8 +776,12 @@ def find_table_and_figure_regions(
                     upper_cap_y = max(upper_cap_y, br.y1 + 2.0)
                 elif br.y0 >= cy1 - 2:
                     lower_cap_y = min(lower_cap_y, br.y0 - 2.0)
-        cand_above = [r for r in h_rules if r.y1 <= cy0 + 8 and r.y0 >= max(upper_cap_y, cy0 - 380) and r.x1 > tx0 + 20 and r.x0 < tx1 - 20]
-        cand_below = [r for r in h_rules if r.y0 >= cy1 - 8 and r.y1 <= min(lower_cap_y, cy1 + 380) and r.x1 > tx0 + 20 and r.x0 < tx1 - 20]
+        avail_rules = [
+            r for r in h_rules
+            if not any(r.x1 > ut.x0 and r.x0 < ut.x1 and r.y1 >= ut.y0 and r.y0 <= ut.y1 for ut in used_table_rects)
+        ]
+        cand_above = [r for r in avail_rules if r.y1 <= cy0 + 8 and r.y0 >= max(upper_cap_y, cy0 - 380) and r.x1 > tx0 + 20 and r.x0 < tx1 - 20]
+        cand_below = [r for r in avail_rules if r.y0 >= cy1 - 8 and r.y1 <= min(lower_cap_y, cy1 + 380) and r.x1 > tx0 + 20 and r.x0 < tx1 - 20]
 
         chosen_rules = []
         if len(cand_above) >= 2:
@@ -807,8 +852,37 @@ def find_table_and_figure_regions(
                             tables.append(t_probe)
                             break
 
-    # Detect PyMuPDF raster/vector figure areas (above figure captions) & extract internal text/number/dot-abbr counts
+    # Step 2b: Exclude bounded algorithm / listing boxes (between horizontal rules) from body prose
+    for ac in alg_caps:
+        cx0, cy0, cx1, cy1 = ac.bbox
+        full_w = (cx1 - cx0) > 0.52 * W or (not is_two_col)
+        ax0 = 25 if full_w else (25 if cx1 < mid + 20 else mid - 5)
+        ax1 = W - 25 if full_w else (mid + 5 if cx1 < mid + 20 else W - 25)
+        cand_below = [r for r in h_rules if r.y0 >= cy1 - 8 and r.y1 <= min(H - 35.0, cy1 + 420) and r.x1 > ax0 + 20 and r.x0 < ax1 - 20]
+        cand_above = [r for r in h_rules if r.y1 <= cy0 + 8 and r.y0 >= max(35.0, cy0 - 420) and r.x1 > ax0 + 20 and r.x0 < ax1 - 20]
+        chosen_alg = []
+        if len(cand_below) >= 2 and (min(r.y0 for r in cand_below) - cy1) < 40:
+            chosen_alg = cand_below
+        elif len(cand_above) >= 2 and (cy0 - max(r.y1 for r in cand_above)) < 40:
+            chosen_alg = cand_above
+        elif len(cand_below) == 1 and (cand_below[0].y0 - cy1) >= 25:
+            # Classic algorithm2e/algorithmic: top rule above caption, middle rule right under caption, bottom rule at end
+            arect = pymupdf.Rect(min(cx0, cand_below[0].x0) - 4, cy1 - 2, max(cx1, cand_below[0].x1) + 4, cand_below[0].y1 + 4)
+            if arect.height <= 500:
+                exclude_rects.append(arect)
+        if len(chosen_alg) >= 2:
+            arect = pymupdf.Rect(
+                min(r.x0 for r in chosen_alg) - 4,
+                min(r.y0 for r in chosen_alg) - 4,
+                max(r.x1 for r in chosen_alg) + 4,
+                max(r.y1 for r in chosen_alg) + 4,
+            )
+            if arect.height <= 560:
+                exclude_rects.append(arect)
+
+    # Detect PyMuPDF raster/vector figure areas (above or beside figure captions) & extract internal text/number/dot-abbr counts
     fig_regions: list[FigureRegion] = []
+    page_imgs = page.get_image_info()
     for fc in fig_caps:
         cx0, cy0, cx1, cy1 = fc.bbox
         if is_two_col:
@@ -816,7 +890,7 @@ def find_table_and_figure_regions(
             fx0 = 25 if full_w else (25 if cx1 < mid + 20 else mid - 5)
             fx1 = W - 25 if full_w else (mid + 5 if cx1 < mid + 20 else W - 25)
         else:
-            # In 1-column layouts, respect narrow wrapfigures (e.g., right-half Figure 1 beside Section 1)
+            # In 1-column layouts, respect narrow wrapfigures / side-by-side captions
             if (cx1 - cx0) > 0.55 * W:
                 fx0, fx1 = 25.0, W - 25.0
             else:
@@ -833,11 +907,27 @@ def find_table_and_figure_regions(
             elif CAPTION_START_RE.match(bi["text"]):
                 top_y = max(top_y, br.y1)
         frect = pymupdf.Rect(fx0, top_y + 1, fx1, cy0 - 1)
+        has_gfx = False
         if frect.height >= 25:
             has_gfx = (not drawings and bool(fig_caps)) or any(pymupdf.Rect(d["rect"]).intersects(frect) for d in drawings) or any(
-                pymupdf.Rect(im["bbox"]).intersects(frect) for im in page.get_image_info()
+                pymupdf.Rect(im["bbox"]).intersects(frect) for im in page_imgs
             )
-            if has_gfx:
+        # Side-by-side 1-column figure (e.g. caption in right half beside figure in left half)
+        if (not has_gfx) and (not is_two_col) and (cx1 - cx0) <= 0.55 * W:
+            side_x0, side_x1 = (25.0, cx0 - 4.0) if cx0 > 0.42 * W else (cx1 + 4.0, W - 25.0)
+            if side_x1 - side_x0 >= 60.0:
+                side_probe = pymupdf.Rect(side_x0, max(40.0, cy0 - 18.0), side_x1, min(H - 35.0, cy1 + 40.0))
+                hit_imgs = [pymupdf.Rect(im["bbox"]) for im in page_imgs if pymupdf.Rect(im["bbox"]).intersects(side_probe)]
+                if hit_imgs:
+                    frect = pymupdf.Rect(
+                        min(r.x0 for r in hit_imgs), min(r.y0 for r in hit_imgs),
+                        max(r.x1 for r in hit_imgs), max(r.y1 for r in hit_imgs),
+                    )
+                    has_gfx = True
+                elif side_probe.height >= 40.0:
+                    frect = side_probe
+                    has_gfx = True
+        if has_gfx and frect.height >= 25:
                 exclude_rects.append(frect)
                 ftoks = []
                 for b in td["blocks"]:
@@ -991,6 +1081,19 @@ def _analyze_table_region(
         hdr_rows.append(r_cells)
     header_cells = [c["text"] for r in hdr_rows for c in r if len(c["text"]) >= 2 and any(ch.isalpha() for ch in c["text"])]
     all_text_cells = [c["text"] for r in row_cells for c in r if any(ch.isalpha() for ch in c["text"])]
+    # Row labels & group-header banners (first cell of data rows + single-cell spanning group headers)
+    row_labels: list[str] = []
+    for r_cells in row_cells[len(hdr_rows):]:
+        if not r_cells:
+            continue
+        if len(r_cells) == 1:
+            txt0 = r_cells[0]["text"].strip()
+            if any(ch.isalpha() for ch in txt0):
+                row_labels.append(txt0)
+        else:
+            txt0 = r_cells[0]["text"].strip()
+            if any(ch.isalpha() for ch in txt0):
+                row_labels.append(txt0)
     header_text = " ".join(c["text"] for r in hdr_rows for c in r)[:600]
     cell_text = " ".join(c["text"] for r in row_cells for c in r)[:4000]
     num_vals: list[str] = []
@@ -1027,6 +1130,7 @@ def _analyze_table_region(
         cell_text=cell_text,
         header_cells=header_cells,
         all_text_cells=all_text_cells,
+        row_labels=row_labels,
         numeric_values=num_vals,
     )
 
@@ -1132,6 +1236,10 @@ def is_section_heading_line(ln: CleanLine, body_sz: float) -> bool:
         return ln.is_bold_all or ln.dom_size >= body_sz + 0.4 or is_smallcaps_or_large
     if SECTION_HEAD_RE.match(t):
         if t.endswith(".") or CAPTION_START_RE.match(t):
+            return False
+        # Reject numeric table rows like "0.78 0.76 0.37" (section numbers never start with 0 and titles need >=2 letters)
+        m_sh = SECTION_HEAD_RE.match(t)
+        if m_sh.group(1).startswith("0") or sum(c.isalpha() for c in m_sh.group(2)) < 2:
             return False
         # Reject inline bold numbered items/paragraphs like "1. Validity (20 pts): Does it run..."
         if re.match(r"^\d+\.\s+", t) and ln.max_size <= body_sz + 0.25:
@@ -1249,6 +1357,7 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
     app_start_page: int | None = None
     seen_intro = False
     seen_abstract = False
+    preamble_p1_lines: list[CleanLine] = []
     dropped_small_prose_words = 0
     display_eq_count = 0
     last_eq_pg_col_y: tuple[int, int, float] | None = None
@@ -1307,6 +1416,33 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
                 INTRO_UNNUM_RE.match(t)
                 or (re.match(r"^(?:1|I)\.?\s+[A-Z]", t) and (seen_abstract or ln.page >= 2 or re.search(r"intro|overview|motivation|background", t, re.I)))
             ):
+                # Recover unheaded Page-1 abstract (common in modern preprints without an "Abstract" label)
+                if not seen_abstract and preamble_p1_lines:
+                    best_run: list[CleanLine] = []
+                    cur_run: list[CleanLine] = []
+                    for pln in preamble_p1_lines:
+                        pt = pln.text.strip()
+                        is_meta = (
+                            pln.dom_size >= body_sz + 1.5
+                            or pln.dom_size < body_sz - 2.5
+                            or bool(re.search(r"https?://|@|\b(?:university|institute|college|laboratory|preprint|arxiv:|correspondence|github\.com|huggingface\.co|code:|dataset:)\b|^[†‡*§#]", pt, re.I))
+                        )
+                        pw = pt.split()
+                        alpha_toks = sum(1 for w in pw if any(c.isalpha() for c in w))
+                        is_prose_ln = (not is_meta) and len(pw) >= 4 and (alpha_toks / max(1, len(pw)) >= 0.70)
+                        if is_prose_ln:
+                            cur_run.append(pln)
+                        else:
+                            if len(cur_run) >= 3:
+                                if sum(len(x.text.split()) for x in cur_run) > sum(len(x.text.split()) for x in best_run):
+                                    best_run = cur_run
+                            cur_run = []
+                    if len(cur_run) >= 3 and sum(len(x.text.split()) for x in cur_run) > sum(len(x.text.split()) for x in best_run):
+                        best_run = cur_run
+                    if best_run and sum(len(x.text.split()) for x in best_run) >= 50 and best_run[-1].text.strip().endswith((".", "!", "?")):
+                        for aln in best_run:
+                            zone_lines["abstract"].append(("Abstract", aln))
+                        seen_abstract = True
                 zone = "main_core"
                 seen_intro = True
                 current_section = t
@@ -1367,7 +1503,9 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
                 sections.append({"title": t, "zone": zone, "page": ln.page})
                 continue
 
-        if zone == "references":
+        if zone == "preamble" and ln.page == 1:
+            preamble_p1_lines.append(ln)
+        elif zone == "references":
             ref_lines.append(ln)
         elif zone in ("abstract", "main_core", "post_conclusion", "appendix"):
             if not is_display_math_or_noise(ln, body_sz, H):

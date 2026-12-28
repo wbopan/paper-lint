@@ -1,4 +1,4 @@
-"""Layered Markdown & strict-JSON report renderer for paper-lint (v1.0.0).
+"""Layered Markdown & strict-JSON report renderer for paper-lint (v1.1.0).
 
 Diagnostic UX design:
   - Executive Verdict & Execution Coverage Contract at top (zero silent skips or hidden missing pillars).
@@ -6,7 +6,7 @@ Diagnostic UX design:
   - Layer 1: Deterministic Hard Fixes (`zlab_lint` + `figure_lint`) with `file.tex:line` locators.
   - Layer 2: Localized Actionable Writing Hotspots (never silently hides total counts; shows `file.tex:line`,
     concrete rare verbs, implicit novel 2-word compounds, comma-pivot examples, and table-echo sentences).
-  - Layer 3: 9-Family Orthogonal Scorecard (grouped root causes + fix direction, not a 65-row wall of collinear noise),
+  - Layer 3: 8-Family Pure Two-Sided Distributional Fidelity Scorecard (`[P5, P95]` gate, `<=P2/>=P98` extreme spotlight, `P5-P10/P90-P95` warnings),
     with the full raw metric table collapsed inside `<details>`.
   - Optional Layer 4: `--llm` quote-verified semantic findings with coverage disclosure.
 """
@@ -143,9 +143,10 @@ def render_markdown_report(result: dict[str, Any]) -> str:
         f"| Layer 2: Localized Hotspots | `{ts.get('status','OK')}` | - | {n_hot_s + n_hot_p + n_hot_ct} | - "
         f"| {n_hot_s} sentences, {n_hot_p} paras, {len(ev.get('caption_hotspots',[]))} captions, {len(ev.get('table_hotspots',[]))} tables |"
     )
+    n_fam_tot = ofam.get("n_families_total", 8)
     lines.append(
-        f"| Layer 3: 9-Family Profile (`{ts.get('slice','all')}`, n={cov.get('slice_n',0)}) | `{ts.get('status','OK')}` | {ofam.get('n_families_fail',0)}/9 fam | {ofam.get('n_families_warn',0)}/9 fam | - "
-        f"| {len(ts.get('comparisons',[]))} empirical metrics grouped into 9 orthogonal families |"
+        f"| Layer 3: {n_fam_tot}-Family Fidelity (`{ts.get('slice','all')}`, n={cov.get('slice_n',0)}) | `{ts.get('status','OK')}` | {ofam.get('n_families_fail',0)}/{n_fam_tot} fam | {ofam.get('n_families_warn',0)}/{n_fam_tot} fam | {ofam.get('n_extreme_total',0)} ext "
+        f"| {len(ts.get('comparisons',[]))} metrics (two-sided [P5,P95] gate + P5-P10/P90-P95 WARN) |"
     )
     if llm and llm.get("enabled"):
         lf = llm.get("findings", [])
@@ -268,18 +269,21 @@ def render_markdown_report(result: dict[str, Any]) -> str:
             lines.append(f"- **Table-echo [{_loc_badge(te)}]** repeats `{', '.join(te['nums'])}` — Search: `\"{te['quote']}\"`")
         lines.append("")
 
+    if ev.get("top_surprising_sents"):
+        lines.append(
+            "### 2.6 Highest Pre-2022 Word-Bigram LM Surprisal Sentences (Zero-Blacklist Phrasing Audit)"
+        )
+        lines.append("")
+        for ss in ev["top_surprising_sents"][:8]:
+            bgs = (f" — odd pairs: `{', '.join(ss['odd_bigrams'])}`" if ss.get("odd_bigrams") else "")
+            lines.append(f"- **[{_loc_badge(ss)}]** H2={ss['h2']} bits{bgs} — Search: `\"{ss['quote']}\"`")
+        lines.append("")
+
     if ev.get("top_unseen_bigrams"):
         lines.append(
             f"**Implicit Novel 2-Word Compound Concepts (0% in {cov.get('baseline_n', 119)} pre-2022 papers — unpack or explain on 1st use):** "
             + ", ".join(f"`{x['phrase']}` ({x['count']}x)" for x in ev["top_unseen_bigrams"][:14])
         )
-        lines.append("")
-    if ev.get("top_rare_verb_adj_words") or ev.get("figurative_verb_top"):
-        lines.append("**Unusual / Vivid Verbs & Modifiers (<5% pre-2022 DF — prefer plain abstract technical verbs):**")
-        if ev.get("figurative_verb_top"):
-            lines.append("- Figurative/vivid verbs: " + ", ".join(f"`{w}` ({c}x)" for w, c in ev["figurative_verb_top"][:12]))
-        if ev.get("top_rare_verb_adj_words"):
-            lines.append("- Corpus-rare verbs/modifiers: " + ", ".join(f"`{x['word']}` ({x['count']}x, DF={x['pre2022_df_pct']}%)" for x in ev["top_rare_verb_adj_words"][:12]))
         lines.append("")
     if ev.get("abs_concl_shared_numbers"):
         lines.append("**Abstract-to-Conclusion Repeated Exact Numbers:** " + ", ".join(f"`{x}`" for x in ev["abs_concl_shared_numbers"]))
@@ -292,43 +296,150 @@ def render_markdown_report(result: dict[str, Any]) -> str:
             lines.append("- Code-style identifiers: " + ", ".join(f"`{w}` ({c}x)" for w, c in ev["code_idents_sample"][:12]))
         lines.append("")
 
+    # 2.7 Post-lint rhythm flatness / over-sanitization & discourse diagnostics (advisory!)
+    cmp_by_key = {c["key"]: c for c in ts.get("comparisons", [])}
+    c_sl_std = cmp_by_key.get("sent_len_std")
+    c_pw_std = cmp_by_key.get("para_words_std")
+    c_long_s = cmp_by_key.get("long_sent_frac")
+    c_latin = cmp_by_key.get("latin_abbr_sent_pct")
+    c_without = cmp_by_key.get("without_sent_pct")
+    c_because = cmp_by_key.get("because_open_pct")
+    c_sp_frac = cmp_by_key.get("spelled_frac_per_1000w")
+
+    flat_notes = []
+    if c_sl_std and c_sl_std["percentile"] < 10.0:
+        flat_notes.append(f"sentence-length std={c_sl_std['value']:.2f}w (P{c_sl_std['percentile']:.0f}, pre-2022 P50={c_sl_std['p50']:.1f}w)")
+    if c_pw_std and c_pw_std["percentile"] < 10.0:
+        flat_notes.append(f"paragraph-length std={c_pw_std['value']:.1f}w (P{c_pw_std['percentile']:.0f}, pre-2022 P50={c_pw_std['p50']:.1f}w)")
+    if c_long_s and c_long_s["percentile"] < 10.0:
+        flat_notes.append(f">35w analytical sentences={c_long_s['value']:.1f}% (P{c_long_s['percentile']:.0f}, pre-2022 P50={c_long_s['p50']:.1f}%)")
+    if c_latin and c_latin["value"] == 0.0:
+        flat_notes.append(f"standard scholarly abbrs (e.g./i.e./etc./vs.)=0.0% (pre-2022 P50={c_latin['p50']:.1f}%)")
+    if len(flat_notes) >= 2:
+        lines.append("### 2.7 Post-Lint Rhythm Flatness / Over-Sanitization Check (Advisory)")
+        lines.append("")
+        lines.append(
+            "- **Uniform/over-flattened cadence detected:** " + "; ".join(flat_notes) + ". "
+            "Restore natural sentence-length variety (mix short punchy takeaways with occasional analytical 30-45w sentences and natural `e.g.`/`i.e.` usage) rather than chopping every sentence to ~18 words."
+        )
+        lines.append("")
+
+    has_r4_loc = (
+        (c_without and c_without["percentile"] >= 90.0 and ev.get("without_samples"))
+        or (c_because and c_because["percentile"] >= 90.0 and ev.get("because_open_samples"))
+        or (c_sp_frac and c_sp_frac["percentile"] >= 90.0 and ev.get("spelled_frac_sample"))
+    )
+    if has_r4_loc:
+        lines.append("### 2.8 Repeated Negative Qualifiers, Formulaic `Because` Openers & Verbal Fractions (Advisory — Review Meaning, Do Not Swap Mechanically)")
+        lines.append("")
+        if c_without and c_without["percentile"] >= 90.0 and ev.get("without_samples"):
+            lines.append(
+                f"- **High `without <X>` qualifier rate ({c_without['value']:.2f}% of sents, P{c_without['percentile']:.0f}, pre-2022 P50={c_without['p50']:.2f}%):** "
+                "Check whether you are repeatedly restating the same limitation across sections:"
+            )
+            for item in ev["without_samples"][:6]:
+                lines.append(f"  - [{_loc_badge(item)}] Search: `\"{item['quote']}\"`")
+        if c_because and c_because["percentile"] >= 90.0 and ev.get("because_open_samples"):
+            lines.append(
+                f"- **High sentence-initial `Because ...` rate ({c_because['value']:.2f}% of sents, P{c_because['percentile']:.0f}, pre-2022 P50={c_because['p50']:.2f}%):** "
+                "Verify each causal claim strictly follows from its premise rather than overstating inferences:"
+            )
+            for item in ev["because_open_samples"][:6]:
+                lines.append(f"  - [{_loc_badge(item)}] Search: `\"{item['quote']}\"`")
+        if c_sp_frac and c_sp_frac["percentile"] >= 90.0 and ev.get("spelled_frac_sample"):
+            lines.append(
+                f"- **Spelled-out fractions/ratios ({c_sp_frac['value']:.2f}/1000w, P{c_sp_frac['percentile']:.0f}, pre-2022 P50={c_sp_frac['p50']:.2f}):** "
+                + ", ".join(f"`{w}` ({c}x)" for w, c in ev["spelled_frac_sample"][:10])
+                + " — use plain percentages/numbers or qualitative trends rather than awkward verbal fractions to dodge digit counts."
+            )
+        lines.append("")
+
+    if ev.get("core_term_variants") or ev.get("table_long_row_parens"):
+        lines.append("### 2.9 Core-Concept Naming Consistency & Table Row-Label Qualifiers (Advisory)")
+        lines.append("")
+        if ev.get("core_term_variants"):
+            lines.append("- **Paper-specific core nouns with >=4 distinct pre-modifiers** *(check whether any refer to the SAME component and should lock to one canonical name)*:")
+            for cv in ev["core_term_variants"][:8]:
+                lines.append(
+                    f"  - **`{cv['head']}`** ({cv['unique_modifiers']} variants in {cv['total_modified']} modified uses): "
+                    + ", ".join(f"`{v}`" for v in cv["variants"])
+                )
+        if ev.get("table_long_row_parens"):
+            lines.append("- **Long parenthetical caveats inside table row labels / group headers (>=4 words; pre-2022 P90=2w)** *(move methodological caveats to caption or prose; short ablations like `(+skills)` are fine)*:")
+            for lp in ev["table_long_row_parens"][:8]:
+                lines.append(f"  - **{lp['table']} (p.{lp['page']}, {lp['paren_words']}w in parens):** `\"{lp['quote']}\"`")
+        lines.append("")
+
     # =======================================================
-    # LAYER 3: 9-Family Orthogonal Scorecard (No Collinear Noise Wall!)
+    # LAYER 3: 8-Family Pure Two-Sided Distributional Fidelity Scorecard
     # =======================================================
     if ofam.get("families"):
-        lines.append(f"## 3. Layer 3: 9-Family Orthogonal Writing Scorecard (`{ts.get('slice','all')}`, n={cov.get('slice_n',0)})")
+        n_fam_tot = ofam.get("n_families_total", len(ofam["families"]))
+        lines.append(f"## 3. Layer 3: {n_fam_tot}-Family Pre-2022 Distributional Fidelity (`{ts.get('slice','all')}`, n={cov.get('slice_n',0)})")
         lines.append("")
         gcal = ts.get("ref_meta", {}).get("orthogonal_gate_calibration", {})
-        pr2 = gcal.get("pass_rate_le2_families_fail_pct", 79.8)
-        pr3 = gcal.get("pass_rate_le3_families_fail_pct", 92.4)
+        pr2 = gcal.get("pass_rate_le2_families_fail_pct", 85.0)
+        pr3 = gcal.get("pass_rate_le3_families_fail_pct", 94.0)
         bn = cov.get("baseline_n", gcal.get("n_papers", 119))
-        lines.append(f"> Focus on the failing **families** below rather than chasing individual raw percentiles. Pass gate allows at most 2 failing orthogonal families (strict leave-one-out calibrated on {bn} pre-ChatGPT top-venue papers: {pr2:.1f}% pass <=2, {pr3:.1f}% pass <=3).")
+        lines.append(
+            f"> Pure symmetric two-sided pre-2022 fidelity (zero open-class blacklists, zero directional stereotypes). "
+            f"**EXTREME** (`<=P2`/`>=P98` or outside pre-2022 `[min, max]`), **FAIL** (`<P5`/`>P95`, or `>P90` when `P10=0`), **WARN** (`P5-P10`/`P90-P95` drift). "
+            f"Pass gate allows <=2 failing families (strict LOO on {bn} pre-ChatGPT Orals: {pr2:.1f}% pass <=2, {pr3:.1f}% pass <=3)."
+        )
         lines.append("")
-        lines.append("| # | Orthogonal Family | Status | Failing Signals | Key Outlier(s) vs Pre-2022 P50 |")
-        lines.append("|---:|---|---|---:|---|")
+        extremes = ofam.get("extreme_outliers", [])
+        if extremes:
+            lines.append(f"### 3.1 Extreme Pre-2022 Tail Outliers ({len(extremes)} metric(s) at `<=P2` or `>=P98` / outside pre-2022 range)")
+            lines.append("")
+            for ex in extremes[:15]:
+                tag = "EXTREME-LOW" if ex["side"] == "LOW" else "EXTREME-HIGH"
+                lines.append(
+                    f"- **`{tag}` (P{ex['percentile']:.0f})** {ex['label']}: **{ex['value']:.2f}** "
+                    f"(pre-2022 min={ex['min']:.2f}, P5={ex['p5']:.2f}, P50={ex['p50']:.2f}, P95={ex['p95']:.2f}, max={ex['max']:.2f})"
+                )
+            lines.append("")
+
+        lines.append(f"### 3.2 {n_fam_tot}-Family Orthogonal Scorecard")
+        lines.append("")
+        lines.append("| # | Orthogonal Family | Status | FAIL (<P5/>P95) | WARN (P5-10/90-95) | Key Outlier(s) vs Pre-2022 P50 |")
+        lines.append("|---:|---|---|---:|---:|---|")
         for idx, fm in enumerate(ofam["families"], start=1):
             if fm["status"] == "NA" or fm["n_present"] == 0:
                 detail_str = "Not applicable (insufficient data)"
             else:
-                top_f = "; ".join(f"{x['label']}: **{x['value']:.2f}** (P50={x['p50']:.2f}, P{x['percentile']:.0f})" for x in fm["failing"][:2])
-                detail_str = top_f or "Within pre-2022 range"
-            lines.append(f"| {idx} | **{fm['name']}** | **{fm['status']}** | {fm['n_fail']}/{fm['n_present']} | {detail_str} |")
+                shown = fm["failing"][:2] if fm["failing"] else fm.get("warning", [])[:2]
+                top_f = "; ".join(
+                    f"{x['label']}: **{x['value']:.2f}** ({x['side']} P{x['percentile']:.0f}, P50={x['p50']:.2f})"
+                    for x in shown
+                )
+                detail_str = top_f or "Within pre-2022 [P10, P90]"
+            lines.append(f"| {idx} | **{fm['name']}** | **{fm['status']}** | {fm['n_fail']}/{fm['n_present']} | {fm['n_warn']}/{fm['n_present']} | {detail_str} |")
         lines.append("")
         for fm in ofam["families"]:
-            if fm["status"] in ("FAIL", "WARN") and fm["failing"]:
+            if fm["status"] in ("FAIL", "WARN") or fm["failing"] or fm.get("warning"):
                 lines.append(f"- **{fm['name']} (`{fm['status']}`):** {fm['fix_hint']}")
                 for x in fm["failing"]:
-                    lines.append(f"  - {x['label']}: **{x['value']:.2f}** (pre-2022 P10={x['p10']:.2f}, P50={x['p50']:.2f}, P90={x['p90']:.2f}; P{x['percentile']:.0f})")
+                    ext_b = " [EXTREME]" if x.get("is_extreme") else ""
+                    lines.append(
+                        f"  - `[FAIL {x['side']}{ext_b}]` {x['label']}: **{x['value']:.2f}** "
+                        f"(pre-2022 P5={x['p5']:.2f}, P50={x['p50']:.2f}, P95={x['p95']:.2f}; P{x['percentile']:.0f})"
+                    )
+                for x in fm.get("warning", []):
+                    lines.append(
+                        f"  - `[WARN {x['side']}]` {x['label']}: **{x['value']:.2f}** "
+                        f"(pre-2022 P10={x['p10']:.2f}, P50={x['p50']:.2f}, P90={x['p90']:.2f}; P{x['percentile']:.0f})"
+                    )
         lines.append("")
 
         if ts.get("comparisons"):
             lines.append(f"<details><summary>Full Pre-2022 Metric Comparison Table ({len(ts['comparisons'])} Metrics)</summary>")
             lines.append("")
-            lines.append("| Group | Metric | Paper | P10 | P25 | P50 | P75 | P90 | Ref n | Pct | Status |")
-            lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|")
+            lines.append("| Group | Metric | Paper | P5 | P10 | P50 | P90 | P95 | Ref n | Pct | Side | Status |")
+            lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|")
             for r in ts["comparisons"]:
+                st_disp = f"{r['status']}*" if r.get("is_extreme") else r["status"]
                 lines.append(
-                    f"| `{r['group']}` | {r['label']} | {r['value']:.2f} | {r['p10']:.2f} | {r['p25']:.2f} | {r['p50']:.2f} | {r['p75']:.2f} | {r['p90']:.2f} | {r.get('ref_n','-')} | P{r['percentile']:.0f} | {r['status']} |"
+                    f"| `{r['group']}` | {r['label']} | {r['value']:.2f} | {r['p5']:.2f} | {r['p10']:.2f} | {r['p50']:.2f} | {r['p90']:.2f} | {r['p95']:.2f} | {r.get('ref_n','-')} | P{r['percentile']:.0f} | {r.get('side','-')} | {st_disp} |"
                 )
             lines.append("")
             lines.append("</details>")
