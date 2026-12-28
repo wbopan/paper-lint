@@ -1,4 +1,4 @@
-# paper-lint 1.4.1
+# paper-lint 1.5.0
 
 > Use these diagnostics to improve readability and presentation. Avoid edits made only to change a number, and tell the user when a warning does not fit the paper.
 
@@ -35,6 +35,14 @@ Numeric bursts, concept overload, marked contrasts and other upper-only signals 
 A completed run exits 0 by default. `--strict` exits 1 only for confirmed errors such as unresolved references, missing citation keys, repeated prose, compiler errors in a current log or a main-text page beyond an explicit `--page-limit`. Statistical outliers, rasterized figures and estimated page spillover are advisory. Missing inputs, stale PDFs, invalid baselines and parse failures exit 2.
 
 JSON includes `summary.high`, `summary.mid`, `summary.good`, `checks`, `errors`, `guidance`, `raw_metrics`, the PDF hash and the underlying measurements in `text_stats.comparisons`. Only a check with `blocks_gate` set to true triggers strict exit 1. Use `--compare-prev` to compare counts and raw measurements across drafts.
+
+## Reading the pattern checks
+
+The 16 additional checks are advisory. Their distributions use the selected slice, leaving out the same PDF by digest. The default caption-pronoun check uses the 2020–22 subset because the pooled P10 is zero. Directional checks use the indicated tail only, with equality inside the band. A zero denominator or an unavailable text layer can make a measurement inapplicable. Local events show how many eligible peers exhibit the same pattern. A rare style choice does not establish an error or identify an author.
+
+Reader cues include attention requests, modal observations, statements of visibility, reader directives and pointers to supporting material. Each eligible sentence counts once even when families overlap. The subject check counts preceding common-noun subjects of lexical verbs among preceding active subjects of verbs and auxiliaries. The example check compares explicit examples and reformulations with inline lists. These measurements share the local language pass and use the [published expressions](paper_lint/data/expressions.json).
+
+Other checks cover clause openings, comma followed by *so*, common word coverage over all 1,850-word windows, three parallel contribution openings, italic emphasis and caption pronouns. PDF checks cover figure placement, first-page captions above the abstract in two-column papers, lettered panel headings, ambiguous short version labels, numeric packing and descriptions of emphasis in tables. Native labels and estimated cell boundaries can miss rasterized or split text. The cross-page citation check requires a named destination, fragments on both sides of a page break and at least half a figure or table box under the link. Verify the clickable area in a PDF viewer.
 
 ## Reference sample
 
@@ -81,10 +89,11 @@ python tests/test_paper_lint.py
 python scripts/build_ref_stats.py --compare Draft=manuscript.pdf
 python scripts/build_ref_stats.py --rebuild
 nice -n 10 python scripts/build_semantic_stats.py --rebuild
+python scripts/build_patterns.py
 uv build --wheel --offline
 ```
 
-Both rebuilds need the local PDFs listed in the manifest. The writing rebuild validates all entries before exchanging the staged data directory on Linux or macOS. Running `scripts/build_semantic_stats.py` without `--rebuild` regenerates the distributions from the frozen semantic CSV files. The comparison command is read-only.
+All three rebuilds need the local PDFs listed in the manifest. The writing rebuild validates all entries before exchanging the staged data directory on Linux or macOS. Running `scripts/build_semantic_stats.py` without `--rebuild` regenerates the distributions from the frozen semantic CSV files. The comparison command is read-only.
 
 ## License & Acknowledgements
 

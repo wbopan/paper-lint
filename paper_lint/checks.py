@@ -63,7 +63,8 @@ HIGH_FEATURES = {
     "Abstract length", "Numbers in the abstract", "Numerical density", "Clusters of numbers",
     "Concepts per sentence", "Figure and table captions", "Table values repeated in prose",
 }
-HIGH_IDS = {"FG.contrast", "FG.font_size", "FG.text_overload",
+HIGH_IDS = {"reader_cue_sent_pct", "spacy_noun_subject_verb_pct", "click.main_leak",
+            "FG.contrast", "FG.font_size", "FG.text_overload",
             "spacy_inanim_trans_pct"}
 
 ADVICE = {
@@ -483,6 +484,7 @@ def collect(result, paper, refs, venue, tex=None):
     sem = result["semantic"]
     if sem and sem["status"] == "OK":
         checks.extend(semantic_checks(sem, refs[ts["slice"]]))
+        checks.extend(pattern_checks(result, paper))
     return sorted(
         checks, key=lambda x: (x["status"] == GOOD, x["priority"] == "Mid", ORDER.index(x["status"]))
     )
@@ -673,3 +675,30 @@ def visual_checks(paper):
             " · ".join(differences[:4]),
             "Review changed outcome nouns for the same header prefix or variant labels for the same budget",
         )
+
+
+def pattern_checks(result, paper):
+    from .patterns import DESCRIPTIONS, evaluate, reference, structure, visuals
+
+    coverage = result["coverage"]
+    refs = reference(coverage["slice"], coverage["slice_n"])
+    measurements = result["semantic"]["patterns"] | structure(paper)
+    if "figure" in result["pillars_enabled"]:
+        measurements.update(visuals(paper))
+    for key, (value, detail) in measurements.items():
+        result["raw_metrics"][key] = value
+        # The default caption comparison uses the historical pool. In the
+        # pooled 2020-23 sample P10 is zero, so no lower tail is observable.
+        early = key == "capvoice.both_reference_rate" and coverage["slice"] == "all"
+        sample = [r["values"][key] for r in refs if key in r["values"]
+                  and (not early or r["year"] < 2023)
+                  and r["sha256"] != result["paper"]["sha256"]]
+        if not sample:
+            continue
+        status, criterion = evaluate(key, value, sample)
+        if early:
+            criterion += " (2020–22 captions)"
+        title, why, advice = DESCRIPTIONS[key]
+        row = check(key, title, STATUS[status], f"{value:.6g}", why, detail, criterion)
+        row["suggestion"] = advice
+        yield row

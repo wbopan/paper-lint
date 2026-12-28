@@ -328,7 +328,7 @@ def exchange_directories(a: Path, b: Path) -> None:
 def publish(stage: Path) -> None:
     """Publish the package as one generation. Keep the corpus outside it."""
     figure = "figlint_features.csv"
-    extras = [figure, "ref_semantic_stats.json", "ref_style.json"]
+    extras = [figure, "ref_semantic_stats.json", "ref_style.json", "ref_patterns.json", "expressions.json"]
     allowed = {*BASELINE_FILES, *extras}
     if PKG_DATA_DIR.is_symlink() or any(
         p.name not in allowed or p.is_symlink() or not p.is_file() for p in PKG_DATA_DIR.iterdir()

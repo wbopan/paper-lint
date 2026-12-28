@@ -203,6 +203,7 @@ class TableItem:
     row_labels: list[str] = dataclasses.field(default_factory=list)
     numeric_values: list[str] = dataclasses.field(default_factory=list)
     number_count: int = 0
+    cell_rows: list[list[str]] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass
@@ -1310,6 +1311,7 @@ def _analyze_table_region(
         cell_text=cell_text,
         header_cells=header_cells,
         all_text_cells=all_text_cells,
+        cell_rows=[[cell["text"] for cell in row] for row in row_cells],
         row_labels=row_labels,
         numeric_values=num_vals,
         number_count=sum(len(re.findall(r"(?<![\w.])(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?", c["text"]))

@@ -56,8 +56,11 @@ def run(paper, scope, refs):
     from .model import measure, paragraphs, nlp, verb_evidence
     from .captions import caption_hits
 
+    from ..patterns import Prose
+
     paras = paragraphs(paper)
-    metrics, verbs = measure(paras)
+    prose = Prose(paras)
+    metrics, verbs = measure(paras, prose.observe)
     examples = verb_evidence(verbs)
     summaries = verb_summary(verbs)
     index = retrieval(paras)
@@ -86,6 +89,7 @@ def run(paper, scope, refs):
     return dict(
         status="OK",
         comparisons=rows,
+        patterns=prose.results(),
         missing=[k for k, v in metrics.items() if v is None],
         caption_hits=caption_hits(paper, nlp),
         retrieval_only=dict(shared_heads=index),

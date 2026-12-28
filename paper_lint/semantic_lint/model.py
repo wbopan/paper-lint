@@ -18,7 +18,7 @@ def paragraphs(paper):
     ]
 
 
-def measure(paras):
+def measure(paras, observe=None):
     S = []
     i = 0
     for pi, (sec, p, ss, t) in enumerate(paras):
@@ -28,6 +28,8 @@ def measure(paras):
             i += 1
     verbs = []
     for r, doc in zip(S, nlp.pipe([s["s"] for s in S], batch_size=32)):
+        if observe is not None:
+            observe(r, doc)
         for t in doc:
             if t.pos_ != "VERB" or t.lemma_.lower() in {"be", "do", "have"} or not t.is_alpha:
                 continue

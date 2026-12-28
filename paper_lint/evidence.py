@@ -18,6 +18,7 @@ POINT = {
 }
 CONNECTIONS = {"para_local_coherence", "para_jumpy_pct", "echo_delta_pct"}
 ATTRIBUTED = CONNECTIONS | {
+    "explicit_example_share",
     "unseen_bigram_per_1000w", "unseen_rep_bigram_per_1000w", "func_word_alpha_pct",
     "of_prep_share_pct", "fw_bigram_sim_pct", "infinitive_to_per_1000w",
     "first_person_we_per_1000w", "copula_sent_pct", "aux_modal_alpha_pct",
@@ -25,6 +26,8 @@ ATTRIBUTED = CONNECTIONS | {
     "passive_be_per_1000w", "LEX.pre2023_missing",
 }
 GLOBAL = {
+    "reader_cue_sent_pct", "clause_openers", "common_word_gap", "type.italic_peak60",
+    "capvoice.both_reference_rate", "rh.spread_fig", "tbl.multiple_markbold",
     "SEC.balance", "SEC.conclusion", "SEC.footnotes", "SEC.rw_distinct_cites",
     "IN.boilerplate_padding", "W.low_complexity_prose", "C.3",
 }

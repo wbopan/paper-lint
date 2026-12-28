@@ -1,0 +1,26 @@
+{
+  "reader": {
+    "attend": "(?:^|[.!?;:,(\\[“]\\s*)(?:please\\s+)?(?:note|observe|notice|recall|remember|remark)(?:\\s+also)?\\s+that\\b",
+    "can": "\\b(?:we|one|you) (?:can|could|may|might|would|will) (?:(?:also|easily|clearly|readily|further|indeed|immediately|now|directly) )?(?:see|observe|note|notice|verify|check|infer|conclude|understand|confirm)\\b",
+    "visible": "\\b(?:(?:as|it) (?:can|could|may|will) be (?:easily |clearly |readily )?(?:seen|observed|verified|shown)|(?:as|it) is (?:easy|straightforward|clear|immediate|interesting|important|instructive) to (?:see|show|observe|note|verify|check)|it (?:is|should be) (?:worth noting|interesting to note|important to note|worth mentioning|noted))\\b",
+    "directive": "\\b(?:please (?:see|refer|note)|(?:the |our )?interested readers?|we refer (?:the |interested )?readers? to|(?:the |a )reader (?:can|may|will|should|is|could|might)|for (?:further |more )?details)\\b",
+    "look": "\\b(?:(?:please\\s+)?(?:see|cf\\.?|look at|refer to|consult|check|turn to)(?: also)?|(?:we )?refer (?:(?:the|interested) )?readers? to)(?: e\\.g\\.,?)?(?: (?:our|the))?\\s+(?:(?:supplemental|supplementary) )?(?:appendi(?:x|ces|xes)|fig(?:ure)?s?|tab(?:le)?s?|alg(?:orithm)?s?|sec(?:tion)?s?|supplement|supplementary|supplemental|eq(?:uation)?s?|theorems?|lemmas?|chapters?|props?|propositions?|remarks?|corollary|box|proofs?|examples?|app|listing|footnotes?|subsections?|material|online|[§])(?=[\\s.#(\\d,:]|$)"
+  },
+  "explicit": {
+    "exemplify": "(?i)\\b(?:for example|for instance|as an example|to illustrate|an example of|as a (?:simple|concrete|running|motivating) example)\\b",
+    "e_g": "(?i)\\b(?:e\\.\\s*g\\.)(?![a-z])",
+    "i_e": "(?i)\\b(?:i\\.\\s*e\\.)(?![a-z])",
+    "plain_rename": "(?i)\\b(?:in other words|that is(?: to say)?,|namely|put (?:differently|simply)|to put it (?:simply|another way)|simply put|equivalently)(?![a-z])",
+    "inference": "(?i)\\b(?:this means(?: that)?|can be (?:thought of|interpreted|viewed|seen) as)\\b",
+    "case": "(?i)\\b(?:in (?:that|this|the former|the latter) case)\\b",
+    "explain": "(?i)\\b(?:intuitively|informally|roughly speaking|more precisely|more specifically|to be (?:specific|precise)|more concretely)\\b",
+    "particular": "(?i)\\b(?:in particular)\\b"
+  },
+  "inline": {
+    "such_as": "(?i)\\b(?:such as)\\b",
+    "include": "(?i)\\b(?:including)\\b",
+    "such_rest": "(?i)\\b(?:a case in point|exemplified by|examples? include)\\b"
+  },
+  "english": "[a-z]+(?:['’][a-z]+)?",
+  "url": "(?i)\\b(?:https?://|www\\.|github\\.com/|doi:|arxiv:)\\S+"
+}

@@ -1356,7 +1356,7 @@ def test_v12_parser_and_cli():
         subprocess.check_output(
             cmd + ["--version"], cwd=ROOT, text=True, timeout=30
         ).strip()
-        == "paper-lint 1.4.1"
+        == "paper-lint 1.5.0"
     )
     with tempfile.TemporaryDirectory() as td:
         path = Path(td) / "sample.pdf"
@@ -1739,7 +1739,14 @@ def test_v13_corpus_and_checks():
                      "LEX.pre2023_missing","LEX.modern_overused","LEX.abstract_framing",
                      "SEC.heading_style","FG.full_width_only","TB.multi_theme","TB.layout_density"}
             rows = {x["id"]: x for x in data["checks"]}
-            assert len(rows.keys() - added) == 60 and data["summary"]["high"] > 0
+            from paper_lint.patterns import DESCRIPTIONS
+            patterns = DESCRIPTIONS.keys() - {"click.main_leak"}
+            assert rows.keys() & DESCRIPTIONS.keys() == patterns
+            assert all(not rows[k]["blocks_gate"] and rows[k]["where"] in md.read_text() for k in patterns)
+            assert "7/184" in rows["reader_cue_sent_pct"]["where"]
+            assert "74/259" in rows["spacy_noun_subject_verb_pct"]["where"]
+            assert "10 explicit + 2 inline" in rows["explicit_example_share"]["where"]
+            assert len(rows.keys() - added - patterns) == 60 and data["summary"]["high"] > 0
             assert all(rows[k]["priority"] == "Mid" and not rows[k]["blocks_gate"] for k in added)
             assert_evidence(rows, data, md.read_text())
             layout = rows["TB.layout_density"]
@@ -1761,6 +1768,7 @@ def test_v13_corpus_and_checks():
                     if c["id"].startswith(("spacy_", "semantic_"))} == {
                 "spacy_inanim_trans_pct": "High", "spacy_verb_mattr50": "Mid",
                 "spacy_passive_pct": "Mid", "semantic_caption_noun_stack": "Mid",
+                "spacy_noun_subject_verb_pct": "High",
             }
             assert next(x for x in data["checks"] if x["id"] == "table_row_parens")["status"] == GOOD
             assert data["paper"]["sha256"] == hashlib.sha256(pdf.read_bytes()).hexdigest()
@@ -2103,7 +2111,115 @@ def test_table_layout_density():
         assert "0 numbers" in check["where"] and "ink" in check["where"]
 
 
+def test_v15_measurements():
+    from types import SimpleNamespace as Item
+    from paper_lint.patterns import (
+        COMMON, CUES, DESCRIPTIONS, EVENTS, LOW, Prose, evaluate, missing, numeric_table,
+        overlap, panels, short_versions, structure, visuals,
+    )
+    from paper_lint.semantic_lint.model import measure
+    import pymupdf as pm
+
+    for key in DESCRIPTIONS:
+        sample = list(range(101))
+        if key in EVENTS:
+            assert evaluate(key, 0, sample)[0] == "PASS"
+            assert evaluate(key, 1, sample)[0] == "WARN"
+        else:
+            values = [10, 9, 5, 4, 100] if key in LOW else [90, 91, 95, 96, 0]
+            assert [evaluate(key, v, sample)[0] for v in values] == ["PASS", "WARN", "WARN", "FAIL", "PASS"]
+    assert Prose([]).results() == {}
+    sentences = [
+        "Note that we can see the curves in Figure 1.",
+        "For example, the models predict labels such as cats, so we check them.",
+        "We use features that are easy to measure and which we can verify.",
+    ]
+    paras = [("1.1 Method", 2, sentences, " ".join(sentences))]
+    prose = Prose(paras)
+    measure(paras, prose.observe)
+    values = prose.results()
+    assert values["reader_cue_sent_pct"][0] == 200/3
+    assert all(k in values["reader_cue_sent_pct"][1] for k in CUES)
+    assert values["explicit_example_share"][0] == .5
+    assert values["clause_openers"][0] == 3
+    assert values["comma_so_pct"][0] == 100/3
+    assert "models → predict" in values["spacy_noun_subject_verb_pct"][1]
+    assert "§1 p.2" in values["explicit_example_share"][1]
+    assert "explicit_example_share" not in Prose([("2", 2, ["https://example.org/e.g."], "")]).results()
+    assert len(COMMON) == 160 and not COMMON.intersection({"performance", "result", "results", "model"})
+    assert missing(["a"], 2) is None
+    words = ["a", "a", "the", "x", "x", "a"]
+    assert missing(words, 2)[0] == sum(len(COMMON - set(words[i:i+2])) for i in range(5))/5
+
+    q = Item(text="Our contributions are threefold: (1) we build, (2) we run and (3) we test.",
+             zone="main_core", page_start=1, section="1 Introduction", italic_chars=4, total_chars=80)
+    paper = Item(paragraphs=[q], captions=[], main_core_end_page=8)
+    assert structure(paper) == {"formula.all3": (1, "§1 · (1) we … (2) we … (3) we")}
+    q.text = q.text.replace("(2) we", "(2) they") + " word" * 60
+    paper.captions = [Item(zone="main_core", kind="figure", text="Our test", page=p) for p in (1, 7)]
+    metrics = structure(paper)
+    assert metrics["formula.all3"][0] == 0
+    assert metrics["type.italic_peak60"][0] == .05
+    assert metrics["rh.spread_fig"][0] == .375
+    assert metrics["capvoice.both_reference_rate"][0] == 50
+    paper.captions[1].zone = "appendix"
+    paper.captions[0].text = "Test"
+    assert "rh.spread_fig" not in structure(paper)
+    assert structure(paper)["capvoice.both_reference_rate"][0] == 0
+
+    assert not short_versions(["A-1.1", "A-1.2", "A"])
+    assert not short_versions(["Base-1.1", "Base-1.1", "Base"])
+    assert short_versions(["1.1-Base", "1.2-Base", "Base"]) == ["Base (1.1, 1.2)"]
+    assert numeric_table([["x", "1/2", "(3)"], ["y", "1", "4"]]) == ([], False)
+    hits, multiple = numeric_table([["a", "1/2 (3/4)", "2"], ["b", "4", "5"]])
+    assert multiple and hits == ["row 1 “1/2 (3/4)”"]
+    assert numeric_table([["1", "1"], ["2", "1"]]) == ([], False)
+    rect = pm.Rect(30, 30, 180, 120)
+    items = [(1, pm.Rect(30, 700, 60, 710), 6), (2, rect, 6), (2, pm.Rect(30, 121, 60, 132), 6)]
+    floats = {2: [("Table 3 p.2", rect)]}
+    assert list(overlap({"cite.test": items}, floats, 10)) == ["Table 3 p.2 · 100.0% of box → cite.test p.6"]
+    for bad in (items[1:], items[:2], [items[0], (2, pm.Rect(30, 30, 90, 120), 6), items[2]]):
+        assert not list(overlap({"cite.test": bad}, floats, 10))
+
+    with tempfile.TemporaryDirectory() as td, pm.open() as doc:
+        page = doc.new_page()
+        page.insert_text((40, 45), "(a) First")
+        assert not panels(page, rect, 10)
+        page.insert_text((110, 45), "(b) Second")
+        assert panels(page, rect, 10) == ["(a) First", "(b) Second"]
+        page.insert_text((40, 160), "Abstract")
+        page = doc.new_page()
+        page.draw_rect((40, 33, 150, 80))
+        page.insert_text((40, 105), "(a) First")
+        page.insert_text((110, 105), "(b) Second")
+        assert not panels(page, rect, 10)
+        paper.path = str(Path(td) / "plot.pdf")
+        doc.save(paper.path)
+        paper.tables, paper.figure_regions = [], []
+        paper.is_two_col, paper.abstract_text = True, "Sample abstract"
+        paper.captions = [Item(num="1", kind="figure", zone="main_core", page=1, bbox=tuple(rect))]
+        assert visuals(paper)["p1.above_abs"][0] == 1
+        paper.captions[0].bbox = (30, 180, 180, 200)
+        assert visuals(paper)["p1.above_abs"][0] == 0
+        paper.is_two_col = False
+        assert "p1.above_abs" not in visuals(paper)
+
+
+def test_v15_reference():
+    from paper_lint.patterns import DESCRIPTIONS, reference
+    rows = reference("all", 149)
+    assert len(reference("systems", 22)) == 22 and len(reference("all_venues", 171)) == 171
+    assert sum(r["year"] < 2023 for r in rows) == 102
+    assert set.union(*(set(r["values"]) for r in rows)) == DESCRIPTIONS.keys()
+    assert all(sum(r["values"].get(k, 0) for r in rows) > 0 for k in (
+        "panel.native_headed_count", "tbl.multiple_markbold", "click.main_leak"))
+    assert sum(r["values"].get("panel.native_headed_count", 0) for r in rows if r["year"] < 2023) == 2
+    assert sum(r["values"].get("click.main_leak", 0) for r in rows) == 1
+
+
 if __name__ == "__main__":
+    test_v15_measurements()
+    test_v15_reference()
     test_measured_bottom_gap()
     test_spelled_fold()
     test_split_table_mentions()
