@@ -1408,6 +1408,7 @@ def test_v12_parser_and_cli():
         ), result
         data = json.loads(path.with_suffix(".json").read_text())
         assert data["semantic"]["status"] == "UNAVAILABLE"
+        assert "Never pad text" in data["guidance"] and path.with_suffix(".md").read_text().startswith("> " + data["guidance"])
         assert data["diagnostics"] and all(
             {
                 "value",

@@ -1,5 +1,7 @@
 # paper-lint
 
+> Use these diagnostics to improve clarity, visual quality and the natural flow of a 2020–2023 top-conference Oral paper. Never pad text, delete words mechanically or split sentences to change variance just to pass. If a warning does not fit the paper, tell the user which one and why, and leave the passage intact.
+
 An **offline-first, three-pillar linter** for ML, NLP, and Systems academic papers (LaTeX + compiled PDF).
 
 The default CLI runs locally without keys or network requests. It checks layout, references, figures and writing against **171 selected papers from 2020–2023**. The writing corpus includes 18 papers from 2020, 43 from 2021, 58 from 2022 and 52 from 2023. The 2023 additions are 28 early conference PDFs, 10 ICLR arXiv v1 preprints and 14 later NeurIPS Orals. The manifest records the venue, selection tier, source and version for each paper. Selection and publication dates do not establish whether authors used AI.

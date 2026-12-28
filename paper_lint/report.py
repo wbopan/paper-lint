@@ -18,6 +18,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+GUIDANCE = "Use these diagnostics to improve clarity, visual quality and the natural flow of a 2020–2023 top-conference Oral paper. Never pad text, delete words mechanically or split sentences to change variance just to pass. If a warning does not fit the paper, tell the user which one and why, and leave the passage intact."
+
 _CTRL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
@@ -141,7 +143,7 @@ def render_markdown_report(result: dict[str, Any]) -> str:
     llm = result.get("llm")
     diff = result.get("diff_prev")
 
-    lines: list[str] = []
+    lines: list[str] = ["> " + GUIDANCE, ""]
     v_status = verd.get("status", "UNKNOWN")
     lines.append(f"# Paper-Lint Diagnostic Report: {meta['name']} — **{v_status}**")
     lines.append("")

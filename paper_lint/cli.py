@@ -22,7 +22,7 @@ from typing import Any
 from .figure_lint import run_figlint_on_paper
 from .llm_lint import run_llm_checks
 from .pdf_parser import parse_paper_pdf
-from .report import render_markdown_report, sanitize_for_json, write_reports
+from .report import GUIDANCE, render_markdown_report, sanitize_for_json, write_reports
 from .tex_utils import TexProject, load_tex_project
 from .writing_lint import (
     compare_against_reference,
@@ -434,6 +434,7 @@ def lint_paper(
         if verdict["status"] == "PASS":
             verdict["status"] = "PASS_WITH_WARNINGS"
     result = {
+        "guidance": GUIDANCE,
         "semantic": semantic_result,
         "layout_findings": layout,
         "version": "1.2.0",
