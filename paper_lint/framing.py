@@ -1,0 +1,63 @@
+"""Literal framing signals. Prevalence is document frequency in fixed zone samples."""
+
+import re
+import unicodedata
+
+from .writing_lint.stats import split_sentences
+
+CORE = {
+    "result(s)": 102,
+    "performance": 86,
+    "respectively": 76,
+    "difference(s)": 75,
+    "effect(s)": 66,
+    "improvement(s)": 62,
+}
+# Only the general adverb recurred in multiple drafts with zero early matches.
+RARE = {"cleanly": 0}
+COMBINED = re.compile(r"\b(?:conclusions? and discussion|discussion and conclusions?)\b", re.IGNORECASE)
+ABSTRACT = re.compile(r"\d\s*%|\bwe evaluate\b", re.IGNORECASE)
+
+
+def normalize(text):
+    return " ".join(unicodedata.normalize("NFKC", text).split())
+
+
+def framing(paper):
+    heads = [h for h in paper.sections if h["zone"] in ("main_core", "post_conclusion")]
+    titles = {normalize(h["title"]) for h in heads}
+    combined = [f"p.{h['page']} “{h['title']}”" for h in heads if COMBINED.search(normalize(h["title"]))]
+    caps = [c for c in paper.captions if c.zone == "main_core"]
+    tables = [normalize(c.text) for c in caps if c.kind == "table"]
+    cap_text = [normalize(c.text) for c in caps]
+    tokens, rare = set(), []
+    for p in paper.paragraphs:
+        if p.zone != "main_core":
+            continue
+        text = normalize(p.text)
+        if (
+            text in titles
+            or re.match(r"^(Figure|Table) \d+:", text)
+            or any(len(text) >= 12 and text in c for c in cap_text)
+        ):
+            continue
+        if p.section and text.startswith(p.section + " "):
+            text = text[len(p.section) :].strip()
+        words = set(re.findall(r"\b[a-z]+\b", text.lower()))
+        tokens.update(words)
+        for word, freq in RARE.items():
+            if word in words:
+                rare.extend(
+                    f"p.{p.page_start} {word} ({freq}/102) “{s}”"
+                    for s in split_sentences(text)
+                    if re.search(rf"\b{word}\b", s, re.IGNORECASE)
+                )
+    missing = [
+        f"{k} ({n}/102)"
+        for k, n in CORE.items()
+        if not tokens.intersection({k.replace("(s)", ""), k.replace("(s)", "s")})
+    ]
+    table_gap = tables and not re.search(r"\bperformance\b", " ".join(tables), re.IGNORECASE)
+    abstract = normalize(paper.abstract_text)
+    quotes = [f"“{s}”" for s in split_sentences(abstract) if ABSTRACT.search(s)]
+    return missing, bool(table_gap), rare, quotes, combined

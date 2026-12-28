@@ -5,7 +5,7 @@ import math
 from collections import defaultdict
 from pathlib import Path
 
-from ..diagnostics import distribution
+from ..diagnostics import TIGHT, band, distribution
 
 WHY = {
     "spacy_inanim_trans_pct": "A non-person subject acting on an object can leave readers unsure who performed a step.",
@@ -64,16 +64,17 @@ def run(paper, scope, refs):
         if v is None:
             continue
         dist = distribution(v, refs[k])
-        tier = "INFO" if dist["p5"] <= v <= dist["p95"] else "WARN"
+        status, criterion = band(v, dist, tight=k in TIGHT)
         rows.append(
             dict(
                 key=k,
                 value=v,
                 reference=dist,
                 percentile=dist["percentile"],
-                tier=tier,
+                tier="INFO" if status == "PASS" else "WARN",
+                status=status,
                 slice=scope,
-                criterion="Outside P5–P95, advisory only",
+                criterion=criterion,
                 why=WHY[k],
                 examples=examples[k],
                 localization="Main body",

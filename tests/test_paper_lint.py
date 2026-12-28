@@ -12,6 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from paper_lint.diagnostics import TIGHT
 from paper_lint.figure_lint.checker import check_cross_figure_consistency, _infer_figure_type_from_geometry, extract_tex_figures
 from paper_lint.pdf_parser import APP_EXPLICIT_RE, APP_HEAD_RE, POST_CONCL_RE, Paragraph, ParsedPaper, find_truncated_dot_abbrs, is_margin_line_number, parse_paper_pdf
 from paper_lint.tex_utils import check_tex_pdf_consistency, load_tex_project
@@ -1355,7 +1356,7 @@ def test_v12_parser_and_cli():
         subprocess.check_output(
             cmd + ["--version"], cwd=ROOT, text=True, timeout=30
         ).strip()
-        == "paper-lint 1.3.0"
+        == "paper-lint 1.4.0"
     )
     with tempfile.TemporaryDirectory() as td:
         path = Path(td) / "sample.pdf"
@@ -1586,8 +1587,9 @@ def test_v13_feature_status():
                 continue
             value = x["value"]
             both = x["key"] not in UPPER_ONLY and not x["zero_inflated"]
+            lo, hi = ("p15", "p85") if x["key"] in TIGHT else ("p10", "p90")
             expected = ("FAIL" if value > x["p95"] or (both and value < x["p5"]) else
-                        "WARN" if value > x["p90"] or (both and value < x["p10"]) else "PASS")
+                        "WARN" if value > x[hi] or (both and value < x[lo]) else "PASS")
             assert x["status"] == expected
     pdf = ROOT / "data/corpus_pdfs/acl_2020_acl_main_465.pdf"
     if pdf.exists():
@@ -1636,10 +1638,11 @@ def test_v13_tail_policy():
 
         for key in UPPER_ONLY - {"unexplained_acronym_rate"}:
             row = feature(key, 0)
-            assert row["status"] == GOOD and "≤P90" in row["criterion"]
+            assert row["status"] == GOOD and ("≤P85" if key in TIGHT else "≤P90") in row["criterion"]
             assert feature(key, stats["all"][key]["max"] + 1)["status"] == REVISION
         for key in ("para_words_std", "sent_len_std", "mattr_100", "word_lm_h2", "para_local_coherence"):
-            for q, status in [(5, IMPROVE), (10, GOOD), (90, GOOD), (95, IMPROVE)]:
+            edge = IMPROVE if key == "para_local_coherence" else GOOD
+            for q, status in [(5, IMPROVE), (10, edge), (15, GOOD), (85, GOOD), (90, edge), (95, IMPROVE)]:
                 assert feature(key, stats["all"][key][f"p{q}"])["status"] == status
             assert feature(key, stats["all"][key]["min"] - 1)["status"] == REVISION
 
@@ -1685,8 +1688,18 @@ def test_v13_corpus_and_checks():
             subprocess.run(cmd + ["--strict"], cwd=ROOT, check=True, timeout=90)
             data = json.loads(out.read_text())
             assert_flat(data)
-            # Four spaCy results are mandatory, alongside 56 text, figure and layout checks.
-            assert len(data["checks"]) == 60 and data["summary"]["high"] > 0
+            added = {"SEC.balance","SEC.conclusion","SEC.rw_distinct_cites","SEC.footnotes",
+                     "LEX.pre2023_missing","LEX.modern_overused","LEX.abstract_framing",
+                     "SEC.heading_style","FG.full_width_only","TB.multi_theme"}
+            rows = {x["id"]: x for x in data["checks"]}
+            assert len(rows.keys() - added) == 60 and data["summary"]["high"] > 0
+            assert all(rows[k]["priority"] == "Mid" and not rows[k]["blocks_gate"] for k in added)
+            assert "16 marked notes" in rows["SEC.footnotes"]["value_and_range"]
+            assert "9 distinct works" in rows["SEC.rw_distinct_cites"]["value_and_range"]
+            assert "115 words" in rows["SEC.conclusion"]["value_and_range"]
+            assert "3/9 full" in rows["FG.full_width_only"]["value_and_range"]
+            assert rows["LEX.abstract_framing"]["status"] == IMPROVE
+            assert "TERM.label_consistency" not in rows
             assert data["semantic"]["status"] == "OK" and not data["semantic"]["missing"]
             assert data["semantic"]["caption_hits"] == ["Figure 8 p.9 “Action-level probability calibration plot”"]
             assert {c["id"]: c["priority"] for c in data["checks"]
@@ -1803,7 +1816,67 @@ def semantic_regressions():
         f"{kind} 4 p.2 “Startup rule-following pilot”" for kind in ("Figure","Table")]
 
 
+def test_section_and_framing_rules():
+    from paper_lint.checks import framing_checks, section_checks, GOOD, IMPROVE, REVISION
+    from paper_lint.sections import role, citation_keys
+    from paper_lint.visuals import themes, label_differences
+
+    stats = json.loads((ROOT / "paper_lint/data/ref_stats.json").read_text())["all"]
+    assert role("2.1 Prior Work") == "Related Work"
+    assert role("3. Methods") == "Method" and role("4. Experiments") == "Experiments"
+    assert role("Background") is None
+    assert list(section_checks({}, {}, stats)) == []
+    values = {"footnote_count": 0, "footnote_share": 0}
+    assert next(section_checks(values, {"notes": "Main"}, stats))["status"] == GOOD
+    for q, status in [("p85", GOOD), ("p95", IMPROVE), ("max", REVISION)]:
+        (row,) = section_checks(
+            {"rw_distinct": stats["rw_distinct"][q]}, {"rw": "PDF", "Related Work": "2"}, stats
+        )
+        assert row["status"] == status and "≤P85" in row["criterion"]
+    assert themes(["Accuracy % Wall (s) Cost ($)"])
+    assert themes(["Model Accuracy", "A 1", "B 2", "Model Accuracy"])
+    assert themes(["(a) Timing", "Data", "(b) Costs"])
+    assert themes(["Setup Accuracy", "A 1", "B 2", "Setup Time"])
+    assert not themes(["(a) 1.3", "(b) 4.3", "(c) 3.1"])
+    assert not themes(["Model Accuracy", "A 1", "B 2", "C 3"])
+    assert list(label_differences(["Test case failures"], "Test case counts by system"))
+    assert not list(label_differences(["Test case failures"], "Test case failure by system"))
+    assert not list(label_differences(["All tasks scores"], "All tasks passing the test"))
+    pdf = ROOT / "data/corpus_pdfs/acl_2022_acl_long_110.pdf"
+    if pdf.exists():
+        paper = parse_paper_pdf(pdf)
+        import pymupdf as pm
+        from paper_lint.checks import visual_checks
+
+        # Insert distinct budget spellings into printed regions of a real paper.
+        with tempfile.TemporaryDirectory() as td, pm.open(pdf) as doc:
+            table, figure = paper.tables[0], paper.figure_regions[0]
+            for region, label in [(table, "Task review (/10)"), (figure, "Task reviewing (10)")]:
+                x, y, _, _ = region.bbox
+                doc[region.page - 1].insert_text((x + 5, y + 12), label, fontsize=8)
+            path = Path(td) / "labels.pdf"
+            doc.save(path)
+            paper.path = str(path)
+            labels = [x for x in visual_checks(paper) if x["id"] == "TERM.label_consistency"]
+            assert len(labels) == 1 and "Task review (/10)" in labels[0]["where"]
+            assert "Task reviewing (10)" in labels[0]["where"] and not labels[0]["blocks_gate"]
+        paper.citation_style = "numbered"
+        assert citation_keys(paper, "[1, 3–5] and [3]") == {1, 3, 4, 5}
+        p = next(p for p in paper.paragraphs if p.zone == "main_core")
+        paper.paragraphs = [p]
+        p.text = "The container builds cleanly. We discuss performance respectively."
+        paper.sections = [dict(page=4, title="4 Discussion and Conclusions", zone="main_core")]
+        paper.abstract_text = "We evaluate a model. It reaches 90%."
+        rows = {x["id"]: x for x in framing_checks(paper)}
+        assert len(rows) == 4 and all(x["status"] == IMPROVE for x in rows.values())
+        assert "The container builds cleanly." in rows["LEX.modern_overused"]["where"]
+        assert "90%" in rows["LEX.abstract_framing"]["where"]
+        p.text = "Results for performance and differences appear in the container."
+        assert all(x["status"] == GOOD for x in list(framing_checks(paper))[:2])
+
+
 if __name__ == "__main__":
+    test_section_and_framing_rules()
     test_v13_tail_policy()
     test_review_scope()
     test_v13_corpus_and_checks()

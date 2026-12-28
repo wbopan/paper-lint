@@ -37,6 +37,7 @@ from paper_lint.writing_lint.reference import (
     BASELINE_FILES, MIN_REFERENCE_PAPERS, add_corpus_metrics, load_baseline, pdf_digest,
 )
 from paper_lint.corpus import slices as venue_slices
+from paper_lint.sections import measure_sections
 from paper_lint.local import measure_labels, phrase_bursts
 from paper_lint.layout import measure_layout
 from paper_lint.pdf_parser import parse_paper_pdf
@@ -70,6 +71,11 @@ def _parse_one(item: dict[str, Any]) -> dict[str, Any]:
     try:
         parsed = parse_paper_pdf(pdf_path, max_pages=20)
         res = extract_text_metrics(parsed)
+        from paper_lint.semantic_lint.model import nlp
+        from paper_lint.semantic_lint.captions import caption_hits
+
+        sections, _ = measure_sections(parsed)
+        sections["caption_stacks"] = len(caption_hits(parsed, nlp))
         labels, fonts = measure_labels(parsed)
         layout = measure_layout(parsed, res["metrics"]["main_words"])
         phrases = sorted({hit[1] for hit in phrase_bursts(parsed)})
@@ -96,7 +102,7 @@ def _parse_one(item: dict[str, Any]) -> dict[str, Any]:
             "drop_reason": reason,
             "warnings": parsed.parse_warnings,
             "phrases": phrases,
-            "metrics": m, "layout": layout, "labels": labels, "fonts": fonts,
+            "sections": sections, "metrics": m, "layout": layout, "labels": labels, "fonts": fonts,
             "lower_word_counts": ev["lower_word_counts"],
             "content_bigram_counts": ev["content_bigram_counts"],
             "core_noun_mod_counts": ev.get("core_noun_mod_counts", {}),
@@ -125,16 +131,16 @@ def _parse_one(item: dict[str, Any]) -> dict[str, Any]:
 
 def compute_group_quantiles(rows: list[dict[str, Any]]) -> dict[str, Any]:
     out = {}
-    for key, _, _, _ in METRIC_SPECS:
+    for key in sorted({k for r in rows for k in r["sections"]}) + [spec[0] for spec in METRIC_SPECS]:
         vals = []
         for r in rows:
-            v = r["metrics"].get(key)
+            v = r["metrics"].get(key, r["sections"].get(key))
             if v is not None and not (isinstance(v, float) and math.isnan(v)):
                 vals.append(float(v))
         if len(vals) < 5:
             continue
         arr = np.sort(np.array(vals, dtype=float))
-        p2, p5, p10, p25, p50, p75, p90, p95, p98 = [round(float(v), 4) for v in np.percentile(arr, [2, 5, 10, 25, 50, 75, 90, 95, 98])]
+        p2, p5, p10, p15, p25, p50, p75, p85, p90, p95, p98 = [round(float(v), 4) for v in np.percentile(arr, [2, 5, 10, 15, 25, 50, 75, 85, 90, 95, 98])]
         out[key] = {
             "n": len(vals),
             "mean": round(float(arr.mean()), 4),
@@ -142,11 +148,11 @@ def compute_group_quantiles(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "min": round(float(arr[0]), 4),
             "p2": p2, "p98": p98,
             "p5": p5,
-            "p10": p10,
+            "p10": p10, "p15": p15,
             "p25": p25,
             "p50": p50,
             "p75": p75,
-            "p90": p90,
+            "p85": p85, "p90": p90,
             "p95": p95,
             "max": round(float(arr[-1]), 4),
             "iqr": round(p75 - p25, 4),
@@ -239,7 +245,7 @@ def rebuild(stage: Path) -> None:
     ref_stats: dict[str, Any] = {
         "local": local,
         "meta": {
-            "schema": "1.3.0",
+            "schema": "1.4.0",
             "files": {name: pdf_digest(stage / name) for name in BASELINE_FILES if name != "ref_stats.json"},
             "lm_counts": [len(word_lm_data["bi"]), word_lm_data["total_tokens"]],
             "cutoff": "Selected 2020-2023 papers including 10 ICLR preprints",
@@ -277,6 +283,7 @@ def rebuild(stage: Path) -> None:
             "title": r["title"],
         }
         row.update(r["metrics"])
+        row.update({k: r["sections"].get(k) for k in sorted(ref_stats["all"].keys() - r["metrics"].keys())})
         flat_rows.append(row)
     pd.DataFrame(flat_rows).to_csv(stage / REF_CSV_PATH.name, index=False)
 

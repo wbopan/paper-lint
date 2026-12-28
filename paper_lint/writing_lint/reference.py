@@ -12,7 +12,7 @@ from typing import Any
 import numpy as np
 
 from ..corpus import VENUES
-from ..diagnostics import writing_reason
+from ..diagnostics import TIGHT, band, writing_reason
 from .stats import METRIC_SPECS
 from .word_lm import load_word_lm, score_word_lm
 
@@ -153,7 +153,7 @@ def validate_generation(directory, stats, lm):
             row = group[key]
             values = row["sorted_values"]
             bounds = [
-                row[k] for k in ("min", "p2", "p5", "p10", "p25", "p50", "p75", "p90", "p95", "p98", "max")
+                row[k] for k in ("min", "p2", "p5", "p10", "p15", "p25", "p50", "p75", "p85", "p90", "p95", "p98", "max")
             ]
             if (
                 not 5 <= len(values) == row["n"] <= meta["slice_counts"][name]
@@ -165,7 +165,7 @@ def validate_generation(directory, stats, lm):
     phrases = stats["local"]["phrase_papers"]
     if not phrases or any(type(n) is not int or not 0 < n <= meta["parsed_valid"] for n in phrases.values()):
         raise ValueError("Invalid phrase reference")
-    if meta["schema"] != "1.3.0":
+    if meta["schema"] != "1.4.0":
         raise ValueError("Unsupported baseline schema")
     for name in BASELINE_FILES:
         if name != "ref_stats.json" and meta["files"][name] != pdf_digest(directory / name):
@@ -277,26 +277,11 @@ def compare_against_reference(
             p2, p98 = map(float, np.percentile(arr, [2, 98]))
         zero_inflated = (p10 <= 0.0 and ref_min >= 0.0)
 
-        status = "PASS"
-        side = "OK"
-
-        # Midrank is descriptive only. Gate on the same interpolated
-        # thresholds as the report, including ties at the boundaries.
+        status, criterion = band(fval, {**ref, "p5": p5, "p95": p95},
+                                 tight=key in TIGHT, upper=key in UPPER_ONLY or zero_inflated)
+        side = "OK" if status == "PASS" else "LOW" if fval < p50 else "HIGH"
         if mode == "info":
-            status = "INFO"
-            if key not in UPPER_ONLY and not zero_inflated and fval < p10:
-                side = "LOW"
-            elif fval > p90:
-                side = "HIGH"
-        elif mode == "fidelity":
-            if key not in UPPER_ONLY and not zero_inflated and fval < p5:
-                status, side = "FAIL", "LOW"
-            elif fval > p95:
-                status, side = "FAIL", "HIGH"
-            elif key not in UPPER_ONLY and not zero_inflated and fval < p10:
-                status, side = "WARN", "LOW"
-            elif fval > p90:
-                status, side = "WARN", "HIGH"
+            status, criterion = "INFO", "Descriptive only"
 
         rows.append({
             "key": key,
@@ -316,9 +301,8 @@ def compare_against_reference(
             "percentile": pct,
             "reference": {"p5":p5, "p50":p50, "p95":p95},
             "slice": group_key,
-            "criterion": ("Descriptive only" if mode=="info" else
-                          "FAIL >P95, WARN >P90" if key in UPPER_ONLY or zero_inflated else
-                          "FAIL outside P5–P95, WARN outer P10–P90 bands"),
+            "criterion": criterion,
+            "p15": ref.get("p15"), "p85": ref.get("p85"),
             "why": writing_reason(key,group,side),
             "localization": label,
             "status": status,

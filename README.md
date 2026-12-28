@@ -1,4 +1,4 @@
-# paper-lint 1.3.0
+# paper-lint 1.4.0
 
 > Use these diagnostics to improve readability and presentation. Avoid edits made only to change a number, and tell the user when a warning does not fit the paper.
 
@@ -20,12 +20,12 @@ Use `--tex` and `--bib` to select files explicitly. Use `--only writing,zlab`, `
 
 The summary counts **High Priority** and **Mid Priority** findings, then **Good** checks. The three counts add up to the length of the flat list. High covers confirmed errors, core language and clarity features, key visual readability checks and the transitive verb check for non-person subjects. Mid covers the remaining features. Every result includes the feature name and ID, priority, measurement and location, criterion, status, explanation and suggestion. All reported checks are visible by default. Counts depend on the available measurements and source files. Rules that only emit locations for individual defects add a row when they find one. The compatibility flag `--all` shows the same list.
 
-The 38 writing features each show the strongest applicable measurement. Each feature has its own status.
+The 38 writing features each show the strongest applicable measurement. The criterion on each row gives the exact band. Abstract length and numbers, section pacing, selected function-word, cohesion, clause, overload and caption measurements, verb variety and transitive verbs with non-person subjects use P15–P85. Vocabulary, rhythm and composition retain P10–P90. The table uses L and U for those lower and upper bounds.
 
 | Status | Two-sided measurement | Upper-only measurement |
 |---|---|---|
-| Good | P10 through P90 | At most P90 |
-| Can Be Improved | P5 through below P10, or above P90 through P95 | Above P90 through P95 |
+| Good | L through U | At most U |
+| Can Be Improved | P5 through below L, or above U through P95 | Above U through P95 |
 | Needs Revision | Below P5 or above P95 | Above P95 |
 
 Numeric bursts, concept overload, marked contrasts and other upper-only signals never penalize low values. Comparisons use the observed value against the reference quantiles. Ties can make the displayed percentile differ from a cutoff. Local checks state their own criteria.
@@ -53,6 +53,14 @@ The last two slices are optional comparisons. All slices use the same 149-paper 
 Names come from headings, emphasized terms, table rows and selectable diagram text. The two-word share is compared with all 149 papers. Rare names are ranked by mean word surprisal in these naming slots with a reference paper's own counts removed. Rarity alone is descriptive. A separate check quotes two- and three-word function phrases or transitions repeated at least four times on one page. It filters out phrases that meet this condition in at least 5% of the 149 reference papers and shows the rarest remaining phrases first, with up to two sentence examples.
 
 Printed figures include minimum text, character-weighted median type size relative to body text, percentiles and font counts. Set `--venue` to compare with one conference. Otherwise the tool uses the known reference PDF's venue or the selected slice. Family mixing carries no penalty. Shading and offset translucent boxes are advisory. Crop errors, outlines and raster labels can limit these measurements. The separate source-art style reference contains 312 selected figures.
+
+## Sections, wording and printed labels
+
+Main section shares use body words including inline citations. Named sections are grouped by heading, with nested Related Work counted separately. Unmatched text stays in the denominator. Each section uses only references with that section. Balance reports the most extreme share, so an alert is common even among reference papers. Conclusion also checks word and paragraph counts. Paragraphs, marked footnotes below short separator rules and PDF citation labels are estimates. When available, Related Work uses distinct TeX citation keys.
+
+The fixed 2020–2022 comparison tracks six literal terms in prose excluding headings and captions. Missing result(s) or at least four absent terms triggers a hint. Three missing terms would flag 19/102 early papers, four flag 2/102. Table caption performance is descriptive. Only cleanly met the domain-neutral, zero-early-frequency and recurring-draft criteria in the screened framing list. Abstract percentages, “We evaluate” and combined conclusion headings use the full 149-paper comparison. These observations describe the selected sample and cannot establish authorship.
+
+For two-column PDFs with at least two main figures, the width estimate uses the ink above each caption relative to the text block. Table focus checks percentages, time, currency, length or scale, counts and scores, plus changes in header bands. Crop errors and text in data cells can affect both checks. Label comparisons include appendix material and show only concrete matches between a header and its caption or between labels with the same point budget.
 
 ## Local language checks
 

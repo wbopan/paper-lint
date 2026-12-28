@@ -340,7 +340,7 @@ def lint_paper(
         "guidance": GUIDANCE,
         "semantic": semantic_result,
         "layout_findings": layout,
-        "version": "1.3.0",
+        "version": "1.4.0",
         "raw_metrics": dict(ts_block["metrics"]),
         "coverage": coverage,
         "paper": {
@@ -366,7 +366,7 @@ def lint_paper(
         "text_stats": ts_block,
         "llm": llm_res,
     }
-    result["checks"] = collect(result, parsed, ref_stats, venue) if not errors else []
+    result["checks"] = collect(result, parsed, ref_stats, venue, tex_proj) if not errors else []
     result["summary"] = summary(result["checks"])
     result["errors"] = errors
     ts_block.pop("ref_meta")
@@ -381,7 +381,7 @@ def main(argv: list[str] | None = None) -> int:
         prog="paper-lint",
         description="Offline writing, figure and layout checks for ML and NLP papers.",
     )
-    ap.add_argument("--version", action="version", version="%(prog)s 1.3.0")
+    ap.add_argument("--version", action="version", version="%(prog)s 1.4.0")
     ap.add_argument("--all", action="store_true", help="Compatibility flag. All checks are always visible.")
     ap.add_argument("--page-limit", type=int, help="Enforce the specified last page of main text")
     ap.add_argument("--venue", choices=ML + NLP, help="Compare printed type with this venue")

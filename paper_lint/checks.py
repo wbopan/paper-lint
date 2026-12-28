@@ -4,14 +4,15 @@ from statistics import median
 
 import numpy as np
 
-from .diagnostics import REASONS, distribution, locate
+from .diagnostics import REASONS, band, distribution, locate
 from .local import measure_labels, naming_stats, phrase_bursts
-from .writing_lint.reference import UPPER_ONLY
+from .sections import ROLES, measure_sections
 
 REVISION = "Needs Revision"
 IMPROVE = "Can Be Improved"
 GOOD = "Good"
 ORDER = (REVISION, IMPROVE, GOOD)
+STATUS = {"FAIL": REVISION, "WARN": IMPROVE, "PASS": GOOD}
 
 # Show the strongest measured signal for each feature.
 WRITING = {
@@ -64,6 +65,17 @@ HIGH_IDS = {"FG.contrast", "FG.font_size", "FG.text_overload",
             "spacy_inanim_trans_pct"}
 
 ADVICE = {
+    "SEC.balance": "Check whether each section has enough space for its main claim.",
+    "SEC.conclusion": "Keep the main takeaway easy to find.",
+    "SEC.rw_distinct_cites": "Group papers by the distinction they establish.",
+    "SEC.footnotes": "Keep essential qualifications near the claim.",
+    "LEX.pre2023_missing": "Check whether the prose names the comparison explicitly.",
+    "LEX.modern_overused": "State what separates the cases or what succeeded.",
+    "LEX.abstract_framing": "Keep the comparison that best explains the contribution.",
+    "SEC.heading_style": "Use Conclusion if the section only summarizes the work.",
+    "FG.full_width_only": "Check whether a simpler figure remains legible in one column.",
+    "TB.multi_theme": "Consider separate tables if the panels answer different questions.",
+    "TERM.label_consistency": "Use one label if both refer to the same measurement.",
     "numbers": "State what the values compare and keep the relevant denominator nearby.",
     "terms_code": "Define new terms at first use and reuse precise names consistently.",
     "fig_table": "Check the labels and takeaway at printed size.",
@@ -144,12 +156,7 @@ def writing_checks(paper, ts):
             ("FAIL", "WARN", "PASS").index(x["status"]), -abs(x["percentile"] - 50)
         ))
         key = row["key"]
-        status = {"FAIL": REVISION, "WARN": IMPROVE, "PASS": GOOD}[row["status"]]
-        if key in UPPER_ONLY or row["zero_inflated"]:
-            criterion = f"Good ≤P90 ({row['p90']:g}), revise >P95 ({row['p95']:g})"
-        else:
-            criterion = (f"Good P10–P90 [{row['p10']:g}, {row['p90']:g}], "
-                         f"revise outside P5–P95 [{row['p5']:g}, {row['p95']:g}]")
+        status, criterion = STATUS[row["status"]], row["criterion"]
         yield check(key, title, status,
                     f"{row['label']} {row['value']:g} (P{row['percentile']:.1f}, n={row['ref_n']})",
                     row["why"], locate(row, paper, ts["evidence"], body), criterion, group=row["group"])
@@ -379,16 +386,17 @@ def fixed_checks(result, paper):
         yield check(key, title, status, first, why, where, criterion, hard=hard)
 
 
-def semantic_checks(sem):
+def semantic_checks(sem, refs):
     hits = sem["caption_hits"]
+    status, criterion = band(len(hits), refs["caption_stacks"], upper=True, tight=True)
     yield check(
         "semantic_caption_noun_stack",
         "Compound nouns in captions",
-        IMPROVE if hits else GOOD,
+        STATUS[status],
         f"{len(hits)} stacks of ≥4 components",
         "Readers may need to unpack several modifiers to identify the subject.",
         " · ".join(hits) or "Main figure and table captions",
-        "Review stacks of ≥4 components",
+        criterion,
     )
     titles = {
         "spacy_passive_pct": "Passive verbs",
@@ -400,24 +408,185 @@ def semantic_checks(sem):
         yield check(
             x["key"],
             titles[x["key"]],
-            IMPROVE if x["tier"] == "WARN" else GOOD,
+            STATUS[x["status"]],
             f"{x['value']:.3g} (P{x['percentile']:.1f}, n={ref['n']})",
             x["why"],
             " · ".join(f"p.{v['p']} [{v['verb']}] {v['s']}" for v in x["examples"])
             or "Main prose (no matching verbs)",
-            f"P5–P95 [{ref['p5']:.3g}, {ref['p95']:.3g}]",
+            x["criterion"],
         )
 
 
-def collect(result, paper, refs, venue):
+def collect(result, paper, refs, venue, tex=None):
     ts = result["text_stats"]
     checks = []
     if ts["status"] == "OK":
         checks.extend(writing_checks(paper, ts))
+        values, evidence = measure_sections(paper, tex)
+        result["raw_metrics"]["sections"] = values
+        checks.extend(section_checks(values, evidence, refs[ts["slice"]]))
+        checks.extend(framing_checks(paper))
+    if paper.parse_integrity_ok and "figure" in result["pillars_enabled"]:
+        checks.extend(visual_checks(paper))
     if refs and paper.parse_integrity_ok and {"figure", "writing"}.intersection(result["pillars_enabled"]):
         checks.extend(local_checks(paper, result, refs, venue))
     checks.extend(fixed_checks(result, paper))
     sem = result["semantic"]
     if sem and sem["status"] == "OK":
-        checks.extend(semantic_checks(sem))
-    return sorted(checks, key=lambda x: (x["status"] == GOOD, x["priority"] == "Mid", ORDER.index(x["status"])))
+        checks.extend(semantic_checks(sem, refs[ts["slice"]]))
+    return sorted(
+        checks, key=lambda x: (x["status"] == GOOD, x["priority"] == "Mid", ORDER.index(x["status"]))
+    )
+
+
+def section_checks(values, evidence, refs):
+    def evaluate(keys, *, upper=False, tight=True):
+        results = []
+        for key in keys:
+            if key in values and key in refs:
+                ref = refs[key]
+                status, rule = band(values[key], ref, upper=upper, tight=tight)
+                if not upper:
+                    rule = (f"[{ref['p15']:g}, {ref['p85']:g}] / "
+                            f"[{ref['p5']:g}, {ref['p95']:g}]")
+                label = key + " %" if key in ROLES else key.replace("_", " ")
+                results.append((key, STATUS[status], f"{label} (n={ref['n']}) {rule}"))
+        return results
+
+    def worst(rows):
+        return min((row[1] for row in rows), key=ORDER.index)
+
+    def criteria(rows):
+        prefix = "Good [P15, P85] / revise outside [P5, P95] · " if rows[0][0] in ROLES else ""
+        return prefix + " · ".join(row[2] for row in rows)
+
+    balance = evaluate(ROLES)
+    if balance:
+        yield check(
+            "SEC.balance",
+            "Major section shares",
+            worst(balance),
+            " · ".join(f"{k} {status}" for k, status, _ in balance if status != GOOD) or "Within range",
+            "Section length affects how quickly readers reach the evidence.",
+            " · ".join(evidence[k] for k, _, _ in balance),
+            criteria(balance),
+        )
+    conclusion = evaluate(["Conclusion", "conclusion_words", "conclusion_paragraphs"])
+    if conclusion:
+        yield check(
+            "SEC.conclusion",
+            "Conclusion length and pacing",
+            worst(conclusion),
+            evidence["Conclusion"],
+            "65% of NLP references (22/34) use one conclusion paragraph.",
+            "Main conclusion",
+            criteria(conclusion),
+        )
+    rw = evaluate(["rw_distinct"], upper=True)
+    if rw:
+        yield check(
+            "SEC.rw_distinct_cites",
+            "Distinct works in Related Work",
+            worst(rw),
+            f"{values['rw_distinct']} distinct works ({evidence['rw']})",
+            "A long list can obscure the closest comparison.",
+            evidence["Related Work"],
+            criteria(rw),
+        )
+    notes = evaluate(["footnote_count", "footnote_share"], upper=True, tight=False)
+    if notes:
+        yield check(
+            "SEC.footnotes",
+            "Footnote footprint",
+            worst(notes),
+            f"{values['footnote_count']} marked notes, {values['footnote_share']:.2f}% of body words",
+            "Frequent notes can interrupt the argument.",
+            evidence["notes"],
+            criteria(notes),
+        )
+
+
+def framing_checks(paper):
+    from .framing import framing
+
+    missing, table_gap, rare, quotes, combined = framing(paper)
+    flag = len(missing) >= 4 or any(x.startswith("result(s)") for x in missing)
+    details = ", ".join(missing) or "All six present"
+    if table_gap:
+        details += " · Table captions lack performance (33/78)"
+    yield check(
+        "LEX.pre2023_missing",
+        "Common framing words",
+        IMPROVE if flag else GOOD,
+        f"{len(missing)}/6 missing in body prose · {details}",
+        "Literal word choices vary by era and topic. Use these frequencies as context.",
+        "2020–2022 document frequencies",
+        "Review missing result(s) or ≥4 absent body terms. Captions are descriptive.",
+    )
+    yield check(
+        "LEX.modern_overused",
+        "Rare framing words",
+        IMPROVE if rare else GOOD,
+        f"{len(rare)} matching sentences",
+        "The adverb can leave the intended distinction implicit.",
+        " · ".join(rare) or "Body prose",
+        "Review any use of cleanly (0/102 in 2020–2022 prose)",
+    )
+    if paper.abstract_text.strip():
+        yield check(
+            "LEX.abstract_framing",
+            "Abstract evaluation language",
+            IMPROVE if quotes else GOOD,
+            f"{len(quotes)} matching sentences",
+            "A string of results can obscure the main contribution.",
+            " · ".join(quotes) or "Abstract",
+            "Review percentages (18/149) or “We evaluate” (6/149), both 1/149",
+        )
+    if paper.sections:
+        yield check(
+            "SEC.heading_style",
+            "Combined closing heading",
+            IMPROVE if combined else GOOD,
+            f"{len(combined)} combined headings",
+            "Readers often look for a short conclusion.",
+            " · ".join(combined) or "Main headings",
+            "Review Conclusion and Discussion in either order (6/149 overall, 1/34 NLP)",
+        )
+
+
+def visual_checks(paper):
+    from .visuals import visuals
+
+    widths, focus, differences = visuals(paper)
+    if widths:
+        full = sum(x == "full" for x, _ in widths)
+        single = sum(x == "single" for x, _ in widths)
+        yield check(
+            "FG.full_width_only",
+            "Full-width figures",
+            IMPROVE if full == len(widths) else GOOD,
+            f"{single} single, {full}/{len(widths)} full ({full / len(widths):.1%})",
+            "All-wide figures can limit placement options. The reference median is 25%. Only 2/28 NLP papers with ≥3 figures use all-wide figures.",
+            " · ".join(x for _, x in widths),
+            "Review 100% full with ≥2 figures in two columns (7/60). Ink span ≤55% single, >60% full.",
+        )
+    if any(t.zone == "main_core" for t in paper.tables):
+        yield check(
+            "TB.multi_theme",
+            "Table focus",
+            IMPROVE if focus else GOOD,
+            f"{len(focus)} tables to inspect",
+            "Different units and header bands can divide the reader’s attention.",
+            " · ".join(focus) or "Main tables",
+            "Review ≥4 metric families, repeated or switched headers or stacked (a)/(b) panels",
+        )
+    if differences:
+        yield check(
+            "TERM.label_consistency",
+            "Metric labels",
+            IMPROVE,
+            f"{len(differences)} label differences",
+            "Readers may interpret changed labels as different measures.",
+            " · ".join(differences),
+            "Review changed outcome nouns for the same header prefix or variant labels for the same budget",
+        )

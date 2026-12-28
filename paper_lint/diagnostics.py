@@ -7,7 +7,8 @@ import numpy as np
 
 def distribution(value, sample):
     arr = np.asarray(sample, dtype=float)
-    result = {f"p{n}": float(v) for n, v in zip((5, 50, 75, 90, 95), np.percentile(arr, [5, 50, 75, 90, 95]))}
+    levels = (5, 10, 15, 50, 75, 85, 90, 95)
+    result = {f"p{n}": float(v) for n, v in zip(levels, np.percentile(arr, levels))}
     result.update(n=len(arr), percentile=float(100 * ((arr < value).mean() + 0.5 * (arr == value).mean())))
     return result
 
@@ -197,3 +198,29 @@ def locate(row, paper, evidence, body):
                     if re.search(r"(?<!\w)" + re.escape(x) + r"(?!\w)", p.text, flags):
                         return f"p.{p.page_start} {p.section} · {x}"
     return f"Main prose pp.{body[0].page_start}–{body[-1].page_end} (aggregate)"
+
+TIGHT = {
+    "abstract_words", "abstract_nums_per_100w", "func_word_alpha_pct", "para_func_word_p10",
+    "para_func_word_iqr", "sec_func_word_min", "aux_modal_alpha_pct", "of_prep_share_pct",
+    "fw_bigram_sim_pct", "para_local_coherence", "echo_delta_pct", "contrastive_frame_per_1000w",
+    "triadic_list_per_1000w", "infinitive_to_per_1000w", "sent_num_burst_rate",
+    "sent_concept_overload_pct", "prose_table_echo_per_1000w", "caption_words_mean",
+    "caption_words_max", "caption_stacks", "spacy_inanim_trans_pct", "spacy_verb_mattr50",
+}
+
+
+def band(value, ref, *, tight=False, upper=False):
+    """Inclusive inner and outer bounds, with an optional one-sided tail."""
+    a = 15 if tight else 10
+    b = 100 - a
+    lo, hi = ref[f"p{a}"], ref[f"p{b}"]
+    if upper:
+        criterion = f"Good ≤P{b} ({hi:g}), revise >P95 ({ref['p95']:g})"
+    else:
+        criterion = (f"Good [P{a}, P{b}] [{lo:g}, {hi:g}], "
+                     f"revise outside P5–P95 [{ref['p5']:g}, {ref['p95']:g}]")
+    if value > ref["p95"] or (not upper and value < ref["p5"]):
+        return "FAIL", criterion
+    if value > hi or (not upper and value < lo):
+        return "WARN", criterion
+    return "PASS", criterion
