@@ -756,7 +756,7 @@ def find_acronyms_and_definitions(full_text: str) -> tuple[set[str], list[dict[s
     return seen, unexplained
 
 
-def compute_paragraph_coherence(main_paras: list[Paragraph]) -> tuple[float, float, list[dict[str, Any]]]:
+def compute_paragraph_coherence(main_paras: list[Paragraph], scores=None) -> tuple[float, float, list[dict[str, Any]]]:
     """Compute TF-IDF adjacent-sentence cosine similarity inside each >=2-sentence paragraph.
 
     Including >=2-sentence paragraphs closes the 'shrink every paragraph to 2 sentences' hack.
@@ -805,6 +805,8 @@ def compute_paragraph_coherence(main_paras: list[Paragraph]) -> tuple[float, flo
         sims = [_tfidf_cos(ts[i], ts[i + 1]) for i in range(len(ts) - 1)]
         m_sim = float(np.mean(sims))
         para_scores.append(m_sim)
+        if scores is not None:
+            scores[id(p)] = m_sim
         if m_sim < 0.05:
             jumpy.append({
                 "section": p.section, "page": p.page_start,
@@ -1752,7 +1754,15 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
             high_entropy_paras.append({"section": p.section, "page": p.page_start, "n_dims": nd, "entropy": ent, "quote": p.text[:160]})
     high_entropy_paras.sort(key=lambda d: (-d["n_dims"], -d["entropy"]))
 
-    para_coherence, para_jumpy_pct, jumpy_paras = compute_paragraph_coherence(main_paras)
+    scores = {}
+    para_coherence, para_jumpy_pct, jumpy_paras = compute_paragraph_coherence(main_paras, scores)
+    paragraph_scores = []
+    positions = collections.Counter()
+    for p in main_paras:
+        positions[p.section, p.page_start] += 1
+        if id(p) in scores:
+            paragraph_scores.append(dict(section=p.section, page=p.page_start,
+                                         paragraph=positions[p.section, p.page_start], score=scores[id(p)]))
 
     lower_alpha_words = [
         w for w in re.findall(r"(?<![A-Za-z0-9_\-])[a-z]{4,18}(?![A-Za-z0-9_\-])", main_no_cites)
@@ -1937,6 +1947,8 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
     }
 
     evidence = {
+        "paragraph_scores": paragraph_scores,
+        "natbib_num_style": natbib_num_style,
         "top_number_burst_sentences": sent_bursts[:10],
         "top_number_burst_paragraphs": para_bursts[:8],
         "top_concept_overload_sentences": concept_overloads[:10],

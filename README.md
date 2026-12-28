@@ -1,4 +1,4 @@
-# paper-lint 1.4.0
+# paper-lint 1.4.1
 
 > Use these diagnostics to improve readability and presentation. Avoid edits made only to change a number, and tell the user when a warning does not fit the paper.
 
@@ -17,6 +17,8 @@ paper-lint manuscript/ --compare-prev review.json --json next.json
 Use `--tex` and `--bib` to select files explicitly. Use `--only writing,zlab`, `--only figure` or `--no-figlint` for narrower runs. Coverage is included in the report. Only `--llm` sends manuscript passages to a configured chat completions endpoint. Review the destination and permissions before enabling it.
 
 ## Reading a report
+
+Each JSON check has an `evidence_scope`. The same evidence appears in Markdown and in `where`. Point checks highlight up to five locations. Section attribution reports frequencies or section values. Document distributions show the overall measurement and reference band. Section deviations are measured against the paper's own value. Paragraph numbers restart within each section on each page. For both sentence connection checks, the lowest-cohesion paragraphs use adjacent-sentence TF-IDF similarity. Raw examples in JSON remain available for inspection.
 
 The summary counts **High Priority** and **Mid Priority** findings, then **Good** checks. The three counts add up to the length of the flat list. High covers confirmed errors, core language and clarity features, key visual readability checks and the transitive verb check for non-person subjects. Mid covers the remaining features. Every result includes the feature name and ID, priority, measurement and location, criterion, status, explanation and suggestion. All reported checks are visible by default. Counts depend on the available measurements and source files. Rules that only emit locations for individual defects add a row when they find one. The compatibility flag `--all` shows the same list.
 
@@ -50,9 +52,9 @@ The 149 selected papers from 2020–2023 include oral, spotlight and award paper
 
 The last two slices are optional comparisons. All slices use the same 149-paper vocabulary, language model, naming reference, layout thresholds and phrase counts. Systems papers are scored as external texts against that model.
 
-Names come from headings, emphasized terms, table rows and selectable diagram text. The two-word share is compared with all 149 papers. Rare names are ranked by mean word surprisal in these naming slots with a reference paper's own counts removed. Rarity alone is descriptive. A separate check quotes two- and three-word function phrases or transitions repeated at least four times on one page. It filters out phrases that meet this condition in at least 5% of the 149 reference papers and shows the rarest remaining phrases first, with up to two sentence examples.
+Names come from headings, emphasized terms, table rows and selectable diagram text. The two-word share is compared with all 149 papers. Rare names are ranked by mean word surprisal in these naming slots with a reference paper's own counts removed. Rarity alone is descriptive. A separate check quotes two- and three-word function phrases or transitions repeated at least four times on one page. It filters out phrases that meet this condition in at least 5% of the 149 reference papers and shows the rarest remaining phrases first, with page numbers and counts.
 
-Printed figures include minimum text, character-weighted median type size relative to body text, percentiles and font counts. Set `--venue` to compare with one conference. Otherwise the tool uses the known reference PDF's venue or the selected slice. Family mixing carries no penalty. Shading and offset translucent boxes are advisory. Crop errors, outlines and raster labels can limit these measurements. The separate source-art style reference contains 312 selected figures.
+Printed figures include minimum text, character-weighted median type size relative to body text, percentiles and font counts in raw JSON. Set `--venue` to compare with one conference. Otherwise the tool uses the known reference PDF's venue or the selected slice. Family mixing carries no penalty. Shading and offset translucent boxes are advisory. Crop errors, outlines and raster labels can limit these measurements. The separate source-art style reference contains 312 selected figures.
 
 ## Sections, wording and printed labels
 
@@ -62,13 +64,13 @@ The fixed 2020–2022 comparison tracks six literal terms in prose excluding hea
 
 For two-column PDFs with at least two main figures, the width estimate uses the ink above each caption relative to the text block. Table focus checks percentages, time, currency, length or scale, counts and scores, plus changes in header bands. Crop errors and text in data cells can affect both checks. Label comparisons include appendix material and show only concrete matches between a header and its caption or between labels with the same point budget.
 
-Each detected main table shows its page minus the page of its first mention in body prose, a short excerpt, width, height, area, ink and number count. Dimensions are relative to the estimated text block. Ink includes shading and counts grayscale pixels below 185 at 144 dpi. Percentiles use main tables from the 149 ML/NLP papers, excluding all tables from the input PDF if present. The hint covers a gap of at least two pages in either direction, height and area both above P95, or ink above P95 with area above P75. A missing mention or a one-page lead alone does not trigger it. Check the PDF when captions, borders or scanned text are difficult to extract.
+The report shows up to four main tables, flagged tables first. Each entry shows its page minus the page of its first mention in body prose, a short excerpt, width, height, area, ink and number count. Dimensions are relative to the estimated text block. Ink includes shading and counts grayscale pixels below 185 at 144 dpi. Percentiles use main tables from the 149 ML/NLP papers, excluding all tables from the input PDF if present. The hint covers a gap of at least two pages in either direction, height and area both above P95, or ink above P95 with area above P75. A missing mention or a one-page lead alone does not trigger it. Check the PDF when captions, borders or scanned text are difficult to extract.
 
 ## Local language checks
 
 Every run includes spaCy, including runs narrowed with `--only`. The installer fetches the pinned `en_core_web_sm` 3.8.0 wheel from the official spaCy model release. An offline install needs the dependencies and model wheel in the installer cache. If the model is missing, the command exits 2 with instructions to restore it using `python -m spacy download en_core_web_sm`.
 
-The parser checks all 8–60 word sentences in main-body paragraphs of at least 12 words. It measures the share of transitive verbs among verbs with non-person noun subjects, the share of passive verbs among lexical verbs, and the mean fraction of distinct lemmas in sliding windows of 50 verbs. Shorter samples use one window. Subjects, objects and voice are estimates from dependency parses. The examples for each check come from the matching verbs. Measurements outside the selected slice’s P5–P95 band are advisory.
+The parser checks all 8–60 word sentences in main-body paragraphs of at least 12 words. It measures the share of transitive verbs among verbs with non-person noun subjects, the share of passive verbs among lexical verbs, and the mean fraction of distinct lemmas in sliding windows of 50 verbs. Shorter samples use one window. Subjects, objects and voice are estimates from dependency parses. Section shares include their denominators. Subject and verb counts use the subject token and verb lemma. Section MATTR-50 comparisons require a full window. Measurements outside the selected slice’s P5–P95 band are advisory.
 
 The caption check quotes noun stacks with at least four components, counting hyphenated modifiers separately. JSON also lists noun phrases with a shared head across sections.
 

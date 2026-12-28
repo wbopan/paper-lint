@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .checks import collect, summary
 from .corpus import ML, NLP, VENUES
 from .figure_lint import run_figlint_on_paper
@@ -340,7 +341,7 @@ def lint_paper(
         "guidance": GUIDANCE,
         "semantic": semantic_result,
         "layout_findings": layout,
-        "version": "1.4.0",
+        "version": __version__,
         "raw_metrics": dict(ts_block["metrics"]),
         "coverage": coverage,
         "paper": {
@@ -381,7 +382,7 @@ def main(argv: list[str] | None = None) -> int:
         prog="paper-lint",
         description="Offline writing, figure and layout checks for ML and NLP papers.",
     )
-    ap.add_argument("--version", action="version", version="%(prog)s 1.4.0")
+    ap.add_argument("--version", action="version", version="%(prog)s " + __version__)
     ap.add_argument("--all", action="store_true", help="Compatibility flag. All checks are always visible.")
     ap.add_argument("--page-limit", type=int, help="Enforce the specified last page of main text")
     ap.add_argument("--venue", choices=ML + NLP, help="Compare printed type with this venue")

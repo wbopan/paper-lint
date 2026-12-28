@@ -1356,7 +1356,7 @@ def test_v12_parser_and_cli():
         subprocess.check_output(
             cmd + ["--version"], cwd=ROOT, text=True, timeout=30
         ).strip()
-        == "paper-lint 1.4.0"
+        == "paper-lint 1.4.1"
     )
     with tempfile.TemporaryDirectory() as td:
         path = Path(td) / "sample.pdf"
@@ -1432,6 +1432,9 @@ def assert_flat(data):
     rank = []
     for row in data["checks"]:
         assert all(row[k] for k in ("id", "title", "value_and_range", "criterion", "why", "suggestion", "where"))
+        assert row["evidence_scope"] in {"point", "section_attribution", "document"}
+        if row["evidence_scope"] == "document":
+            assert row["where"].startswith("Document-level distribution")
         assert isinstance(row["blocks_gate"], bool)
         assert row["id"] not in ids
         ids.add(row["id"])
@@ -1482,6 +1485,13 @@ def test_v12_diagnostic_scope():
         loc = row["where"]
         assert all(x in loc for x in ("300, 3000", "p.1 Abstract", "p.3", "Conclusion"))
         assert "p.2" not in loc and loc in md
+        assert row["evidence_scope"] == "point" and "**300, 3000**" in loc
+        for x in data["checks"]:
+            if x["id"].startswith("abstract_"):
+                assert x["evidence_scope"] == "document" and "We study" not in x["where"]
+            if x["id"].startswith("spacy_"):
+                assert x["evidence_scope"] == "section_attribution"
+                assert "The control scores" not in x["where"]
 
         with pm.open() as doc:
             page = doc.new_page(width=300, height=150)
@@ -1647,6 +1657,43 @@ def test_v13_tail_policy():
             assert feature(key, stats["all"][key]["min"] - 1)["status"] == REVISION
 
 
+def assert_evidence(rows, data, markdown):
+    import re
+
+    def evidence(key, scope):
+        row = rows[key]
+        assert row["evidence_scope"] == scope, row
+        assert row["where"] in markdown, row
+        return row["where"]
+
+    pairs = evidence("unseen_bigram_per_1000w", "section_attribution")
+    assert "latency reduction (9)" in pairs and len(pairs.split(", ")) == 8
+    for key, phrase in [
+        ("spacy_inanim_trans_pct", "approaches → achieve (2)"),
+        ("spacy_passive_pct", "executed (7)"),
+        ("spacy_verb_mattr50", "lemmas used once"),
+        ("echo_delta_pct", "Lowest TF-IDF cohesion"),
+        ("aux_modal_alpha_pct", "Section values farthest from overall"),
+    ]:
+        where = evidence(key, "section_attribution")
+        assert "§" in where and phrase in where, where
+    assert re.search(r"§[.0-9]+ p\.\d+ ¶\d+", rows["echo_delta_pct"]["where"])
+    for x in data["semantic"]["comparisons"]:
+        assert x["localization"] == rows[x["key"]]["where"]
+        assert all(v["s"] not in x["localization"] for v in x["examples"])
+    entropy = evidence("word_lm_h2", "document")
+    assert "§" in entropy and "Document-level distribution" in entropy
+    for item in data["text_stats"]["evidence"]["top_surprising_sents"]:
+        assert item["quote"] not in entropy
+    for key in ("abstract_words", "SEC.balance", "SEC.footnotes", "SEC.conclusion"):
+        assert "“" not in evidence(key, "document")
+    for key in ("contrastive_frame_per_1000w", "modifier_stack_per_1000w", "L.9"):
+        where = evidence(key, "point")
+        assert 3 <= where.count("p.") <= 5 and where.count("**") == 2 * where.count("p."), where
+    assert "**Action-level probability calibration plot**" in evidence("semantic_caption_noun_stack", "point")
+    assert "**due to the fact that**" in evidence("L.1", "point")
+
+
 def test_v13_corpus_and_checks():
     import hashlib
     import csv
@@ -1694,6 +1741,7 @@ def test_v13_corpus_and_checks():
             rows = {x["id"]: x for x in data["checks"]}
             assert len(rows.keys() - added) == 60 and data["summary"]["high"] > 0
             assert all(rows[k]["priority"] == "Mid" and not rows[k]["blocks_gate"] for k in added)
+            assert_evidence(rows, data, md.read_text())
             layout = rows["TB.layout_density"]
             assert layout["status"] == IMPROVE and "first p.3 (Δ+4)" in layout["where"]
             table, = data["raw_metrics"]["table_layout"]

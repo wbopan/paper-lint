@@ -174,6 +174,7 @@ def score_word_lm(
     lm_data: dict[str, Any],
     doc_df_ref: dict[str, int] | None = None,
     is_in_ref_corpus: bool = False,
+    section_scores=None,
 ) -> dict[str, Any]:
     """Score smoothed word-bigram cross-entropy against the 2020–2023 corpus LM.
 
@@ -258,6 +259,9 @@ def score_word_lm(
         if hs:
             sm = float(np.mean(hs))
             sent_means.append(sm)
+            if section_scores is not None:
+                # Reuse token scores after whole-paper exclusion.
+                section_scores.setdefault(r.get("section", ""), []).extend(hs)
             if len(toks) >= 8 and len(hs) >= 5:
                 odd_pairs.sort(key=lambda x: -x[0])
                 sent_scored.append({

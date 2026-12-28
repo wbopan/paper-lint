@@ -1,7 +1,5 @@
 """Reader-facing explanations and evidence. Fixed rules have no invented ranks."""
 
-import re
-
 import numpy as np
 
 
@@ -116,88 +114,6 @@ def writing_reason(key, group, side):
         return "Sentence and paragraph boundaries signal where readers can pause and integrate a claim."
     return "Repeated clause patterns can flatten the distinction between a claim, its reason and its qualification."
 
-
-def locate(row, paper, evidence, body):
-    k = row["key"]
-    if k == "abs_concl_num_overlap":
-        shared = evidence.get("abs_concl_shared_numbers", [])
-        lines = evidence.get("abs_concl_lines", {})
-        parts = ["Shared numbers " + ", ".join(shared)] if shared else []
-        for region, fallback in (("abstract", "Abstract"), ("closing", "Conclusion or closing section")):
-            parts.extend(lines.get(region) or [fallback])
-        return " · ".join(parts)
-    section = evidence.get("section_extrema", {}).get(k)
-    if section:
-        first = next((p for p in body if p.section == section), None)
-        return f"p.{first.page_start} {section}" if first else section
-    if k.startswith("abstract"):
-        page = next((p.page_start for p in paper.paragraphs if p.zone == "abstract"), None)
-        return (f"p.{page} " if page else "") + "Abstract · " + paper.abstract_text[:150]
-    if k in ("table_num_echo_pct", "prose_table_echo_per_1000w") and evidence.get("table_echo_sentences"):
-        x = evidence["table_echo_sentences"][0]
-        return f"p.{x['page']} {x['quote']}"
-    if k.startswith(("ref_", "refs_")) or k == "total_references":
-        return f"References, p.{paper.ref_start_page or paper.n_pages}"
-    if k.startswith(("fig_", "cap", "table", "tab_", "main_fig", "main_tab", "prose_table", "visuals_")):
-        kind = "table" if "tab" in k else "figure"
-        both = k.startswith(("cap", "visuals_"))
-        caps = [c for c in paper.captions if c.zone == "main_core" and (c.kind == kind or both)]
-        if caps:
-            return ", ".join(f"{c.kind} {c.num} p.{c.page}" for c in caps)
-        return "Main body · no detected " + ("captions" if both else kind + " captions")
-    for pattern, field in [
-        ("word_lm", "top_surprising_sents"),
-        ("comma_pivot", "comma_pivot_samples"),
-        ("without", "without_samples"),
-        ("because", "because_open_samples"),
-        ("sent_tail_tackon", "tail_tackon_samples"),
-        ("concept", "top_concept_overload_sentences"),
-        ("^sent_num_", "top_number_burst_sentences"),
-        ("^para_num_", "top_number_burst_paragraphs"),
-        ("^para_open_2num", "para_open_dump_samples"),
-        ("coherence|jumpy", "jumpy_paragraphs"),
-        ("hotspot", "sentence_hotspots"),
-    ]:
-        if re.search(pattern, k) and evidence.get(field):
-            x = evidence[field][0]
-            return f"p.{x.get('page', '?')} {x.get('source_loc', '')} {x.get('quote', '')}"
-    if not body:
-        return "Main body"
-    section_pattern = {
-        "rw": r"(related|prior)\s+work",
-        "intro": r"\bintroduction\b|^1\.?\s",
-        "eval": "experiment|evaluation|result|empirical|ablation|analysis|case stud|finding",
-        "method": "method|approach",
-    }.get(k.split("_")[0])
-    if section_pattern:
-        matches = [p for p in body if re.search(section_pattern, p.section, re.I)]
-        if matches:
-            return f"p.{matches[0].page_start} {matches[0].section}"
-    for pattern, field in [
-        ("acronym", "unexplained_acronyms"),
-        ("hyphen", "top_hyphen_compounds"),
-        ("bold", "inline_bold_sample"),
-        ("mono", "mono_tokens_sample"),
-        ("code", "code_idents_sample"),
-        ("tfidf", "core_term_variants"),
-        ("^unseen_bigram", "top_unseen_bigrams"),
-        ("triadic", "triadic_list_sample"),
-        ("modifier", "modifier_stack_samples"),
-        ("spelled_frac", "spelled_frac_sample"),
-        ("stat_clutter", "stat_clutter_sample"),
-    ]:
-        if re.search(pattern, k) and evidence.get(field):
-            x = evidence[field][0]
-            if isinstance(x, dict):
-                x = x.get("acronym") or x.get("head") or x.get("phrase")
-            elif isinstance(x, (tuple, list)):
-                x = x[0]
-            if isinstance(x, str) and x:
-                for p in body:
-                    flags = 0 if "acronym" in k else re.I
-                    if re.search(r"(?<!\w)" + re.escape(x) + r"(?!\w)", p.text, flags):
-                        return f"p.{p.page_start} {p.section} · {x}"
-    return f"Main prose pp.{body[0].page_start}–{body[-1].page_end} (aggregate)"
 
 TIGHT = {
     "abstract_words", "abstract_nums_per_100w", "func_word_alpha_pct", "para_func_word_p10",

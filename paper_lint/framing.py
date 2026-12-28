@@ -53,7 +53,8 @@ def framing(paper):
         for word, freq in RARE.items():
             if word in words:
                 rare.extend(
-                    f"p.{p.page_start} {word} ({freq}/102) “{s}”"
+                    f"p.{p.page_start} **{word}** ({freq}/102) “{s}”" if len(s) <= 85
+                    else f"p.{p.page_start} {p.section} **{word}** ({freq}/102)"
                     for s in split_sentences(text)
                     if re.search(rf"\b{word}\b", s, re.IGNORECASE)
                 )
@@ -64,5 +65,9 @@ def framing(paper):
     ]
     table_gap = table_performance(paper) is False
     abstract = normalize(paper.abstract_text)
-    quotes = [f"“{s}”" for s in split_sentences(abstract) if ABSTRACT.search(s)]
+    quotes = []
+    for i, sentence in enumerate(split_sentences(abstract), 1):
+        if ABSTRACT.search(sentence):
+            matches = re.findall(r"\d+(?:[.,]\d+)?\s*%|\bwe evaluate\b", sentence, re.I)
+            quotes.append(f"Abstract s.{i} **" + ", ".join(matches) + "**")
     return missing, bool(table_gap), rare, quotes, combined

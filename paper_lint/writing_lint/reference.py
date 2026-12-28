@@ -71,6 +71,7 @@ def compute_bigram_novelty(
     df_map: dict[str, int] = ref_bigrams.get("df", {})
     unseen_occ = 0
     unseen_rep: list[tuple[str, int]] = []
+    singles = []
     for bg, cnt in bigram_counts.items():
         raw_df = df_map.get(bg, 0)
         adj_df = max(0, raw_df - (1 if is_in_ref_corpus and raw_df > 0 else 0))
@@ -78,12 +79,14 @@ def compute_bigram_novelty(
             unseen_occ += cnt
             if cnt >= 2:
                 unseen_rep.append((bg, cnt))
+            elif cnt == 1 and len(singles) < 8:
+                singles.append((bg, cnt))
     unseen_rep.sort(key=lambda x: (-x[1], x[0]))
     mw = max(1, n_main_words)
     return {
         "unseen_bigram_per_1000w": round(unseen_occ / mw * 1000.0, 2),
         "unseen_rep_bigram_per_1000w": round(len(unseen_rep) / mw * 1000.0, 2),
-        "top_unseen_bigrams": [{"phrase": bg, "count": cnt} for bg, cnt in unseen_rep[:20]],
+        "top_unseen_bigrams": [{"phrase": bg, "count": cnt} for bg, cnt in (unseen_rep + singles)[:20]],
     }
 
 
@@ -234,10 +237,13 @@ def add_corpus_metrics(metrics, evidence, vocab, bigrams, lm, digest):
     metrics.update(compute_core_term_variants(
         evidence.get("core_noun_mod_counts", {}), evidence.get("core_noun_tf", {}), vocab, member
     ))
+    section_scores = {}
     metrics.update(score_word_lm(
         evidence.get("lm_sent_records", []), lm,
-        doc_df_ref=vocab["lm_token_df"] if member else None, is_in_ref_corpus=member
+        doc_df_ref=vocab["lm_token_df"] if member else None, is_in_ref_corpus=member,
+        section_scores=section_scores,
     ))
+    evidence["section_lm"] = {k: [sum(v), len(v)] for k, v in section_scores.items()}
     for key in ("top_unseen_bigrams", "core_term_variants", "top_surprising_sents"):
         evidence[key] = metrics.pop(key)
 

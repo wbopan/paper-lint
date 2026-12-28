@@ -5,6 +5,7 @@ import math
 from collections import defaultdict
 from pathlib import Path
 
+from ..evidence import verb_summary
 from ..diagnostics import TIGHT, band, distribution
 
 WHY = {
@@ -58,6 +59,7 @@ def run(paper, scope, refs):
     paras = paragraphs(paper)
     metrics, verbs = measure(paras)
     examples = verb_evidence(verbs)
+    summaries = verb_summary(verbs)
     index = retrieval(paras)
     rows = []
     for k, v in metrics.items():
@@ -77,7 +79,8 @@ def run(paper, scope, refs):
                 criterion=criterion,
                 why=WHY[k],
                 examples=examples[k],
-                localization="Main body",
+                localization=summaries[k],
+                evidence_scope="section_attribution",
             )
         )
     return dict(

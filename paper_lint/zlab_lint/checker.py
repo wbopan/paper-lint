@@ -101,6 +101,7 @@ def _add(
     source_loc: str = "",
     zone: str = "",
     confirmed: bool = False,
+    match: str = "",
 ) -> None:
     loc_full = location
     if source_loc and source_loc not in location:
@@ -115,6 +116,8 @@ def _add(
         "source_loc": source_loc,
         "confirmed": confirmed,
     })
+    if match:
+        findings[-1]["match"] = match
     if zone:
         appendix = zone == "appendix"
         findings[-1].update(zone=zone, raw_severity=severity,
@@ -253,17 +256,23 @@ def run_zlab_checks(
     max_lines = 24 if parsed.is_two_col else 12
     short_paras = [p for p in parsed.paragraphs if p.zone == "main_core" and not p.is_list_item and p.n_lines < 3]
     long_paras = [p for p in parsed.paragraphs if p.zone == "main_core" and not p.is_list_item and p.n_lines > max_lines]
+    def paragraph_start(p):
+        unit = "line" if p.n_lines == 1 else "lines"
+        return f"{p.n_lines} {unit} · " + " ".join(p.text.split()[:6]) + "…"
+
     for p in short_paras:
         _add(
             findings, "S.2", "Structure", "WARN",
             f"Short paragraph ({p.n_lines} lines < 3); merge with neighbor if possible.",
-            search=p.text[:90], location=f"p.{p.page_start} ({p.section})", source_loc=_loc_q(p.text[:90]),
+            search=p.text[:90], match=paragraph_start(p),
+            location=f"p.{p.page_start} ({p.section})", source_loc=_loc_q(p.text[:90]),
         )
     for p in long_paras:
         _add(
             findings, "S.2", "Structure", "WARN",
             f"Very long paragraph ({p.n_lines} lines > {max_lines} in {'2-col' if parsed.is_two_col else '1-col'}); split into single-point paragraphs (S.1/S.2).",
-            search=p.text[:90], location=f"p.{p.page_start} ({p.section})", source_loc=_loc_q(p.text[:90]),
+            search=p.text[:90], match=paragraph_start(p),
+            location=f"p.{p.page_start} ({p.section})", source_loc=_loc_q(p.text[:90]),
         )
 
     if parsed.abstract_text:
@@ -338,6 +347,14 @@ def run_zlab_checks(
     prose_src = _strip_math_and_cmds_for_prose(tex_main) if tex_main else " ".join(p.text for p in parsed.paragraphs if p.zone == "main_core")
     full_prose_pdf = " ".join(p.text for p in parsed.paragraphs if p.zone in ("abstract", "main_core"))
 
+    def prose_location(offset):
+        for p in parsed.paragraphs:
+            if p.zone in ("abstract", "main_core"):
+                if offset < len(p.text):
+                    return f"p.{p.page_start} {p.section}"
+                offset -= len(p.text) + 1
+        return ""
+
     wordy_pats = [
         (r"\bin order to\b", "in order to -> to"),
         (r"\bdue to the fact that\b", "due to the fact that -> because"),
@@ -350,7 +367,7 @@ def run_zlab_checks(
     for pat, hint in wordy_pats:
         for m in re.finditer(pat, full_prose_pdf, re.I):
             ctx = full_prose_pdf[max(0, m.start() - 25):min(len(full_prose_pdf), m.end() + 40)].strip()
-            _add(findings, "L.1", "Language", "WARN", f"Wordy phrase ({hint}).", search=ctx, source_loc=_loc_q(ctx))
+            _add(findings, "L.1", "Language", "WARN", f"Wordy phrase ({hint}).", search=ctx, match=m[0], location=prose_location(m.start()), source_loc=_loc_q(ctx))
 
     hype_re = re.compile(
         r"\b(novel|groundbreaking|revolutionary|unprecedented|strikingly|remarkably|decisively|dramatically|game-changing|compelling)\b",
@@ -361,7 +378,7 @@ def run_zlab_checks(
         _add(
             findings, "L.2", "Language", "WARN",
             f"Self-praising or hype modifier '{m.group(0)}' (zlab L.2: use plain descriptive wording).",
-            search=ctx, source_loc=_loc_q(ctx),
+            search=ctx, match=m[0], location=prose_location(m.start()), source_loc=_loc_q(ctx),
         )
 
     # L.5 Consensus claim without citation in the SAME sentence (supports LaTeX \cite, parenthetical/inline Author (Yr), numbered [12], & alpha [Vas17])
@@ -384,7 +401,7 @@ def run_zlab_checks(
             _add(
                 findings, "L.5", "Language", "WARN",
                 f"Consensus claim '{m.group(0)}' appears without a citation in the same sentence.",
-                search=sent.strip()[:120], source_loc=_loc_q(sent.strip()[:90]),
+                search=sent.strip()[:120], match=m[0], source_loc=_loc_q(sent.strip()[:90]),
             )
 
     ai_only_re = re.compile(
@@ -393,7 +410,7 @@ def run_zlab_checks(
     )
     for m in ai_only_re.finditer(full_prose_pdf):
         ctx = full_prose_pdf[max(0, m.start() - 30):min(len(full_prose_pdf), m.end() + 45)].strip()
-        _add(findings, "L.6", "Language", "WARN", f"Clichéd AI-sounding word '{m.group(0)}' (zlab L.6).", search=ctx, source_loc=_loc_q(ctx))
+        _add(findings, "L.6", "Language", "WARN", f"Clichéd AI-sounding word '{m.group(0)}' (zlab L.6).", search=ctx, match=m[0], location=prose_location(m.start()), source_loc=_loc_q(ctx))
 
     # L.8 Contractions (checked across main body AND appendix; normalizes curly apostrophes and ignores quoted examples)
     all_prose_pdf = " ".join(p.text for p in parsed.paragraphs if p.zone in ("abstract", "main_core", "appendix"))
@@ -405,19 +422,21 @@ def run_zlab_checks(
     )
     for m in contr_re.finditer(all_prose_norm_apos):
         ctx = all_prose_norm_apos[max(0, m.start() - 25):min(len(all_prose_norm_apos), m.end() + 35)].strip()
-        _add(findings, "L.8", "Language", "WARN", f"Contraction '{m.group(0)}' in academic prose (zlab L.8: expand unless inside a verbatim quote).", search=ctx, source_loc=_loc_q(ctx))
+        _add(findings, "L.8", "Language", "WARN", f"Contraction '{m.group(0)}' in academic prose (zlab L.8: expand unless inside a verbatim quote).", search=ctx, match=m[0], source_loc=_loc_q(ctx))
 
     _, unexp_acrs = find_acronyms_and_definitions(full_prose_pdf)
     for item in unexp_acrs:
         _add(
             findings, "L.9", "Language", "WARN",
             f"Acronym '{item['acronym']}' appears without an adjacent full-name expansion or citation at first use.",
-            search=item["context"], source_loc=_loc_q(item["context"]),
+            search=item["context"], match=item["acronym"],
+            location=prose_location(full_prose_pdf.index(item["context"]) + item["context"].index(item["acronym"])),
+            source_loc=_loc_q(item["context"]),
         )
 
     for m in re.finditer(r"(?<!\w)(i\.e\.|e\.g\.)(?!\s*,)", full_prose_pdf):
         ctx = full_prose_pdf[max(0, m.start() - 20):min(len(full_prose_pdf), m.end() + 35)].strip()
-        _add(findings, "L.10", "Language", "WARN", f"'{m.group(1)}' missing trailing comma (zlab L.10: write 'e.g.,' / 'i.e.,').", search=ctx, source_loc=_loc_q(ctx))
+        _add(findings, "L.10", "Language", "WARN", f"'{m.group(1)}' missing trailing comma (zlab L.10: write 'e.g.,' / 'i.e.,').", search=ctx, match=m[0], location=prose_location(m.start()), source_loc=_loc_q(ctx))
 
     # =========================================================
     # 3. FORMATTING & CONSISTENCY (F.1 - F.9)
