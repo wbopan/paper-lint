@@ -23,7 +23,7 @@ import pandas as pd
 import pymupdf
 
 from .analyze import METRICS, wquantile
-from .extract import check_ring_text_contrast, pixel_features, render, vector_features
+from .extract import check_rendered_text_contrast, pixel_features, render, vector_features
 
 PKG_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 REPO_DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"
@@ -432,13 +432,12 @@ def lint_one_figure_pdf(
 
     f = vector_features(page, page.rect, scale)
     contrast_spans = f.pop("_contrast_spans", [])
-    clip_origin = f.pop("_clip_origin", (0.0, 0.0))
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
         tmp_png = tf.name
     try:
         img = render(page, page.rect, scale, tmp_png)
         f.update(pixel_features(img))
-        contrast_res = check_ring_text_contrast(img, contrast_spans, clip_origin, scale, min_ratio=3.0)
+        contrast_res = check_rendered_text_contrast(page, img, contrast_spans, scale, min_ratio=3.0)
         # Count all low-contrast characters before truncating diagnostic examples.
         f["text_chars"] -= contrast_res["n_low_chars"]
     finally:
@@ -582,7 +581,7 @@ def lint_one_figure_pdf(
             "severity": "WARN",
             "message": f"Truncated dot-abbreviations inside figure ({len(dot_abbrs)}x: {', '.join(uniq_dots[:10])}; pre-2022 median=0.0, P90=1.5); use plain short words instead of chopped stems.",
         })
-    # Calibrated on 513 pre-2022 figures (19,107 spans): P90=0 low-contrast rate (WCAG sRGB luminance < 3.0)
+    # Compare visible glyph pixels against the background underneath them.
     if contrast_res["n_low_contrast"] >= 1:
         top_lc = contrast_res["low_contrast_labels"][:4]
         lc_str = ", ".join(
@@ -592,7 +591,7 @@ def lint_one_figure_pdf(
         zlab_fig_flags.append({
             "rule": "FG.contrast",
             "severity": "WARN",
-            "message": f"Low-contrast figure text (<3.0:1 WCAG luminance on outer ring; {contrast_res['n_low_contrast']}/{contrast_res['n_measurable']} measurable spans): {lc_str}. Darken text or background for legibility.",
+            "message": f"Low-contrast figure text (<3.0:1 WCAG luminance on rendered pixels; {contrast_res['n_low_contrast']}/{contrast_res['n_measurable']} measurable spans): {lc_str}. Darken text or background for legibility.",
         })
     # Calibrated on 469 pre-2022 figures (P90=0, P95=1): dashboard/Notion-style colored left accent bars in diagrams
     n_card_bars = int(f.get("n_card_accent_bars", 0))

@@ -207,8 +207,6 @@ def vector_features(page: pymupdf.Page, clip: pymupdf.Rect, scale: float) -> dic
                 contrast_spans.append({
                     "text": t,
                     "bbox": tuple(sr),
-                    "size": float(s["size"]),
-                    "color": int(s.get("color", 0)),
                 })
                 sizes += [s["size"] * scale] * n
                 fams[font_family(s["font"])] += n
@@ -273,88 +271,74 @@ def vector_features(page: pymupdf.Page, clip: pymupdf.Rect, scale: float) -> dic
     f["width_in"] = clip.width * scale / 72.0
     f["height_in"] = clip.height * scale / 72.0
     f["_contrast_spans"] = contrast_spans
-    f["_clip_origin"] = (float(clip.x0), float(clip.y0))
     return f
 
 
-def _srgb_rel_lum(rgb_255: np.ndarray) -> float:
-    c = rgb_255.astype(np.float64) / 255.0
-    lin = np.where(c <= 0.03928, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
-    return float(0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]) + 0.05
+def _srgb_rel_lum(rgb: np.ndarray) -> np.ndarray:
+    c = rgb.astype(np.float64) / 255.0
+    lin = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+    return lin @ np.array([0.2126, 0.7152, 0.0722]) + 0.05
 
 
-def check_ring_text_contrast(
+def check_rendered_text_contrast(
+    page: pymupdf.Page,
     img: Image.Image,
     spans: list[dict[str, Any]],
-    clip_origin: tuple[float, float],
     scale: float,
     min_ratio: float = 3.0,
 ) -> dict[str, Any]:
-    """Check WCAG sRGB luminance contrast of text labels against a 0.25em outer RGB ring.
+    """Measure the effect of text on the final rendered pixels.
 
-    Calibrated on 513 pre-2022 figures (19,107 spans): P10=0, P50=0, P90=0 low-contrast rate.
-    Catches pale labels such as white-on-gold (~2.15:1) or light-orange-on-white (~2.95:1) without
-    glyph-pixel contamination inside the text bbox.
+    Render the same page without text in a disposable in-memory document.
+    This preserves tight background fills, later overpainting and opacity.
     """
     if not spans:
         return {"n_low_chars": 0, "n_measurable": 0, "n_low_contrast": 0, "low_contrast_labels": []}
-    im = np.asarray(img.convert("RGB"), dtype=np.uint8)
-    H, W, _ = im.shape
     zoom = DPI / 72.0 * scale
-    ox, oy = clip_origin
-    measurable = 0
-    low_chars = 0
-    flagged: list[dict[str, Any]] = []
+    im = np.asarray(img.convert("RGB"))
+    height, width = im.shape[:2]
+    with pymupdf.open() as scratch:
+        scratch.insert_pdf(page.parent, from_page=page.number, to_page=page.number)
+        probe = scratch[0]
+        probe.add_redact_annot(probe.rect * probe.derotation_matrix, fill=False, cross_out=False)
+        probe.apply_redactions(images=0, graphics=0)
+        pix = probe.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=probe.rect, alpha=False)
+        background = np.frombuffer(pix.samples, dtype=np.uint8).reshape(height, width, 3)
 
+    measurable = low_chars = 0
+    flagged = []
     for sp in spans:
-        x0_pt, y0_pt, x1_pt, y1_pt = sp["bbox"]
-        em_pt = sp["size"]
-        if (x1_pt - x0_pt) < 0.2 * em_pt:
+        rect = pymupdf.Rect(sp["bbox"]) * page.rotation_matrix
+        x0, y0 = max(0, round(rect.x0 * zoom)), max(0, round(rect.y0 * zoom))
+        x1, y1 = min(width, round(rect.x1 * zoom)), min(height, round(rect.y1 * zoom))
+        if x1 <= x0 or y1 <= y0:
+            low_chars += len(sp["text"])
             continue
-        x0 = max(0, int(round((x0_pt - ox) * zoom)))
-        y0 = max(0, int(round((y0_pt - oy) * zoom)))
-        x1 = min(W, int(round((x1_pt - ox) * zoom)))
-        y1 = min(H, int(round((y1_pt - oy) * zoom)))
-        box = im[y0:y1, x0:x1]
-        if box.size < 60:
-            continue
-        r = max(1, int(round(zoom * em_pt * 0.25)))
-        strips = [
-            im[max(0, y0 - r):y0, x0:x1],
-            im[y1:min(H, y1 + r), x0:x1],
-            im[y0:y1, max(0, x0 - r):x0],
-            im[y0:y1, x1:min(W, x1 + r)],
-        ]
-        ring_pix = [z.reshape(-1, 3) for z in strips if z.size > 0]
-        if not ring_pix:
-            continue
-        v = np.concatenate(ring_pix, axis=0).astype(np.int32)
-        if len(v) == 0:
-            continue
-        packed = v[:, 0] * 65536 + v[:, 1] * 256 + v[:, 2]
-        uniq_c, cnts = np.unique(packed, return_counts=True)
-        bg_idx = int(np.argmax(cnts))
-        bg_code = int(uniq_c[bg_idx])
-        bg_frac = float(cnts[bg_idx]) / float(len(v))
-        bg = np.array([(bg_code >> 16) & 255, (bg_code >> 8) & 255, bg_code & 255], dtype=np.int32)
-
-        c_int = sp["color"]
-        fg = np.array([(c_int >> 16) & 255, (c_int >> 8) & 255, c_int & 255], dtype=np.int32)
-        box_flat = box.reshape(-1, 3).astype(np.int32)
-        fg_match = float((np.max(np.abs(box_flat - fg), axis=1) <= 20).mean())
-        if bg_frac < 0.35 or fg_match < 0.01:
-            continue
+        actual = im[y0:y1, x0:x1].reshape(-1, 3)
+        under = background[y0:y1, x0:x1].reshape(-1, 3)
+        ink = np.any(actual != under, axis=1)
         measurable += 1
-        l1 = _srgb_rel_lum(fg)
-        l2 = _srgb_rel_lum(bg)
-        ratio = max(l1, l2) / min(l1, l2)
+        if ink.any():
+            # Use the strong interior pixels of the strokes, not antialiased edges.
+            colors, bases = actual[ink], under[ink]
+            a, b = _srgb_rel_lum(colors), _srgb_rel_lum(bases)
+            ratios = np.maximum(a, b) / np.minimum(a, b)
+            rank = int(0.95 * (len(ratios) - 1))
+            idx = np.argpartition(ratios, rank)[rank]
+            ratio = float(ratios[idx])
+            fg, bg = colors[idx], bases[idx]
+        else:
+            # Fully occluded or exactly background-matched. Neither contributes
+            # any visible glyphs, even when the PDF declares black text.
+            ratio = 1.0
+            fg = bg = under[len(under) // 2]
         if ratio < min_ratio:
             low_chars += len(sp["text"])
             flagged.append({
                 "text": sp["text"],
-                "pos_pt": (round(x0_pt, 1), round(y0_pt, 1)),
-                "fg": f"#{c_int:06x}",
-                "bg": f"#{bg_code:06x}",
+                "pos_pt": (round(rect.x0, 1), round(rect.y0, 1)),
+                "fg": "#" + bytes(fg).hex(),
+                "bg": "#" + bytes(bg).hex(),
                 "contrast": round(ratio, 2),
             })
 

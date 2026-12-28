@@ -5,7 +5,7 @@ and data/ref_papers_metrics.csv from pre-2022 Oral/Spotlight/Award/Systems PDFs.
 Prints full LOO 8-family orthogonal pass-gate calibration across all valid pre-2022 papers.
 
 Usage:
-  python scripts/build_ref_stats.py
+  python scripts/build_ref_stats.py --rebuild
   python scripts/build_ref_stats.py --compare DraftA=/path/a.pdf --compare DraftB=/path/b.pdf
 """
 from __future__ import annotations
@@ -13,12 +13,16 @@ from __future__ import annotations
 import argparse
 import collections
 import concurrent.futures
+import ctypes
 import gzip
 import hashlib
 import json
 import math
+import os
+import shutil
 import signal
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -29,7 +33,9 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from paper_lint.writing_lint.reference import add_corpus_metrics, pdf_digest
+from paper_lint.writing_lint.reference import (
+    BASELINE_FILES, MIN_REFERENCE_PAPERS, add_corpus_metrics, load_baseline, pdf_digest,
+)
 from paper_lint.pdf_parser import parse_paper_pdf
 from paper_lint.writing_lint import (
     METRIC_SPECS,
@@ -43,10 +49,6 @@ from paper_lint.writing_lint import (
 REPO_DATA_DIR = ROOT / "data"
 PKG_DATA_DIR = ROOT / "paper_lint" / "data"
 MANIFEST_PATH = REPO_DATA_DIR / "corpus_manifest.json"
-REF_STATS_PATH = PKG_DATA_DIR / "ref_stats.json"
-REF_VOCAB_PATH = PKG_DATA_DIR / "ref_vocab.json"
-REF_BIGRAMS_PATH = PKG_DATA_DIR / "ref_bigrams.json.gz"
-REF_WORD_LM_PATH = PKG_DATA_DIR / "ref_word_lm.txt.gz"
 REF_CSV_PATH = REPO_DATA_DIR / "ref_papers_metrics.csv"
 
 
@@ -147,12 +149,7 @@ def compute_group_quantiles(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--compare", action="append", default=[], help="Optional Name=/path/to/paper.pdf to print side-by-side comparison")
-    args = ap.parse_args()
-
-    PKG_DATA_DIR.mkdir(parents=True, exist_ok=True)
+def rebuild(stage: Path) -> None:
     t0 = time.time()
     man = json.loads(MANIFEST_PATH.read_text())
     papers = man["papers"]
@@ -168,6 +165,9 @@ def main() -> None:
     for row in dropped:
         print(f"Dropped {row['id']}: {row['drop_reason']}", flush=True)
     print(f"Parsed OK: {len(valid)}/{len(papers)}, dropped: {len(dropped)} ({collections.Counter(d['drop_reason'] for d in dropped)})", flush=True)
+
+    if len(valid) < MIN_REFERENCE_PAPERS:
+        raise ValueError(f"Only {len(valid)} valid papers, need at least {MIN_REFERENCE_PAPERS}. Baseline unchanged.")
 
     # 1. Build LOO unigram DF table (ref_vocab.json)
     df_counter = collections.Counter()
@@ -190,13 +190,13 @@ def main() -> None:
         "n_unique_bigrams": len(bg_df),
         "df": dict(bg_df),
     }
-    with gzip.open(REF_BIGRAMS_PATH, "wt", encoding="utf-8") as gz:
+    with gzip.open(stage / "ref_bigrams.json.gz", "wt", encoding="utf-8") as gz:
         json.dump(ref_bigrams, gz, ensure_ascii=False)
 
     # 2b. Build exact pre-2022 word-bigram LM (ref_word_lm.txt.gz) & doc-DF table for strict LOO
     lm_doc_sents = [[s["tokens"] for s in r.get("lm_sent_records", []) if s.get("tokens")] for r in valid]
     word_lm_data = build_word_lm_data(lm_doc_sents)
-    save_word_lm(word_lm_data, REF_WORD_LM_PATH)
+    save_word_lm(word_lm_data, stage / "ref_word_lm.txt.gz")
     lm_tok_df = collections.Counter()
     for sents in lm_doc_sents:
         for w in {tok for s in sents for tok in s}:
@@ -204,7 +204,7 @@ def main() -> None:
 
     ref_vocab["pdf_sha256"] = sorted(r["digest"] for r in valid)
     ref_vocab["lm_token_df"] = {w: lm_tok_df[w] for w in word_lm_data["vocab"]}
-    REF_VOCAB_PATH.write_text(json.dumps(ref_vocab, ensure_ascii=False))
+    (stage / "ref_vocab.json").write_text(json.dumps(ref_vocab, ensure_ascii=False))
 
     # 3. Score each reference with its own counts removed.
     for r in valid:
@@ -264,7 +264,7 @@ def main() -> None:
     ref_stats["meta"]["orthogonal_gate_calibration"] = gate_calib
     payload_str = json.dumps(ref_stats, indent=2, ensure_ascii=False)
     ref_stats["meta"]["sha256_prefix"] = hashlib.sha256(payload_str.encode("utf-8")).hexdigest()[:12]
-    REF_STATS_PATH.write_text(json.dumps(ref_stats, indent=2, ensure_ascii=False))
+    (stage / "ref_stats.json").write_text(json.dumps(ref_stats, indent=2, ensure_ascii=False))
 
     flat_rows = []
     for r in valid:
@@ -275,19 +275,86 @@ def main() -> None:
         }
         row.update(r["metrics"])
         flat_rows.append(row)
-    pd.DataFrame(flat_rows).to_csv(REF_CSV_PATH, index=False)
+    pd.DataFrame(flat_rows).to_csv(stage / REF_CSV_PATH.name, index=False)
 
-    print(f"Saved {REF_STATS_PATH}, {REF_VOCAB_PATH}, {REF_BIGRAMS_PATH} ({REF_BIGRAMS_PATH.stat().st_size//1024}KB), {REF_WORD_LM_PATH} ({REF_WORD_LM_PATH.stat().st_size//1024}KB), {REF_CSV_PATH} in {time.time()-t0:.1f}s")
     print("Slice counts:", ref_stats["meta"]["slice_counts"])
-    print("8-Family Two-Sided [P5,P95] Gate Calibration (pre-2022):", gate_calib)
+    print("8-Family Gate Calibration (pre-2022):", gate_calib)
 
+    stats, *_ = load_baseline(stage)
+    csv_rows = pd.read_csv(stage / REF_CSV_PATH.name)
+    if len(csv_rows) != stats["meta"]["parsed_valid"] or csv_rows["id"].duplicated().any():
+        raise ValueError("Invalid per-paper CSV. Baseline unchanged.")
+    publish(stage)
+    print(f"Saved verified baseline for {len(valid)} papers in {time.time() - t0:.1f}s")
+
+
+def exchange_directories(a: Path, b: Path) -> None:
+    """Swap two populated directories in one operation or leave both intact."""
+    # os.replace cannot replace a nonempty directory. Both OSes use flag 2
+    # for an atomic exchange (RENAME_EXCHANGE on Linux, RENAME_SWAP on macOS).
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
+        rc = libc.renameat2(-100, os.fsencode(a), -100, os.fsencode(b), 2)  # AT_FDCWD
+    elif sys.platform == "darwin" and hasattr(libc, "renamex_np"):
+        rc = libc.renamex_np(os.fsencode(a), os.fsencode(b), 2)
+    else:
+        raise OSError("Atomic directory exchange unavailable. Baseline unchanged.")
+    if rc:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err))
+
+
+def publish(stage: Path) -> None:
+    """Publish the package as one generation. Keep the corpus outside it."""
+    figure = "figlint_features.csv"
+    allowed = {*BASELINE_FILES, figure}
+    if PKG_DATA_DIR.is_symlink() or any(
+        p.name not in allowed or p.is_symlink() or not p.is_file() for p in PKG_DATA_DIR.iterdir()
+    ):
+        raise ValueError("Unexpected package data entries. Baseline unchanged.")
+    bundle = stage / "bundle"
+    bundle.mkdir()
+    shutil.copy2(PKG_DATA_DIR / figure, bundle / figure)
+    for name in BASELINE_FILES:
+        (stage / name).replace(bundle / name)
+
+    # The per-paper CSV lives separately and is never loaded by the CLI.
+    old_csv = stage / "previous.csv"
+    if REF_CSV_PATH.exists():
+        shutil.copy2(REF_CSV_PATH, old_csv)
+    new_csv = stage / REF_CSV_PATH.name
+    new_csv.replace(REF_CSV_PATH)
+    try:
+        exchange_directories(bundle, PKG_DATA_DIR)
+    except BaseException:
+        if old_csv.exists():
+            old_csv.replace(REF_CSV_PATH)
+        else:
+            REF_CSV_PATH.replace(new_csv)
+        raise
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--rebuild", action="store_true", help="Rebuild from local corpus PDFs")
+    ap.add_argument("--compare", action="append", default=[], metavar="NAME=PDF",
+                    help="Score against the bundled baseline without rebuilding it")
+    args = ap.parse_args()
+    if not args.rebuild and not args.compare:
+        ap.error("Specify --compare NAME=PDF or --rebuild")
+    if args.rebuild:
+        with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+            rebuild(Path(tmp))
     if args.compare:
+        ref_stats, ref_vocab, ref_bigrams, word_lm_data = load_baseline(PKG_DATA_DIR)
         for spec in args.compare:
             name, path = spec.split("=", 1)
             pp = parse_paper_pdf(path)
             em = extract_text_metrics(pp)
             add_corpus_metrics(em["metrics"], em["evidence"], ref_vocab, ref_bigrams, word_lm_data, pdf_digest(Path(path)))
             cmps = compare_against_reference(em["metrics"], ref_stats, "all")
+            if not cmps:
+                raise ValueError("No comparable writing metrics")
             fam = evaluate_orthogonal_families(cmps)
             n_f = sum(1 for c in cmps if c["status"] == "FAIL")
             n_w = sum(1 for c in cmps if c["status"] == "WARN")
@@ -295,4 +362,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, ValueError) as exc:
+        sys.exit(f"Baseline error: {exc}")

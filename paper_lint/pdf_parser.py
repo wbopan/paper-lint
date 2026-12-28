@@ -395,6 +395,37 @@ def join_hyphenated_lines(lines: list[CleanLine]) -> str:
     return re.sub(r"\s+", " ", out).strip()
 
 
+def _invisible_text(page, td):
+    # Both extraction passes share the page dictionary and its trace lookup.
+    if "_invisible_text" in td:
+        return td["_invisible_text"]
+    # Exclude invisible Tr=3 / opacity==0 spans ONLY when the page also contains normal visible text
+    # (preserves OCR-layered pre-2022 PDFs while blocking invisible Tr=3 fake "References"/"Limitations" headings!)
+    invis_rects: list[pymupdf.Rect] = []
+    try:
+        traces = page.get_texttrace()
+        has_visible_trace = any(tr.get("type") != 3 and tr.get("opacity", 1.0) > 0.05 for tr in traces)
+        if has_visible_trace:
+            for tr in traces:
+                if tr.get("type") == 3 or tr.get("opacity", 1.0) <= 0.05:
+                    invis_rects.append(pymupdf.Rect(tr["bbox"]))
+    except Exception:
+        pass
+
+    td["_invisible_text"] = invis_rects
+    return invis_rects
+
+
+def _visible_span(span, invisible):
+    if span.get("size", 10) < 2 or span.get("alpha", 255) <= 12:
+        return False
+    color = span.get("color", 0)
+    if all(((color >> shift) & 255) >= 252 for shift in (0, 8, 16)):
+        return False
+    rect = pymupdf.Rect(span["bbox"])
+    return not any((rect & r).get_area() > 0.55 * max(rect.get_area(), 1e-4) for r in invisible)
+
+
 def extract_clean_lines(
     page: pymupdf.Page,
     body_sz: float,
@@ -409,18 +440,7 @@ def extract_clean_lines(
 
     td = page_td if page_td is not None else page.get_text("dict")
 
-    # Exclude invisible Tr=3 / opacity==0 spans ONLY when the page also contains normal visible text
-    # (preserves OCR-layered pre-2022 PDFs while blocking invisible Tr=3 fake "References"/"Limitations" headings!)
-    invis_rects: list[pymupdf.Rect] = []
-    try:
-        traces = page.get_texttrace()
-        has_visible_trace = any(tr.get("type") != 3 and tr.get("opacity", 1.0) > 0.05 for tr in traces)
-        if has_visible_trace:
-            for tr in traces:
-                if tr.get("type") == 3 or tr.get("opacity", 1.0) <= 0.01:
-                    invis_rects.append(pymupdf.Rect(tr["bbox"]))
-    except Exception:
-        pass
+    invis_rects = _invisible_text(page, td)
 
     for b in td["blocks"]:
         if b["type"] != 0:
@@ -432,15 +452,9 @@ def extract_clean_lines(
                     continue
                 if not s["text"].strip():
                     continue
-                # Drop microscopic (<2pt), pure-white (#FFFFFF), or invisible Tr=3/transparent prose spans
-                if s.get("size", 10.0) < 2.0:
-                    continue
-                sc = s.get("color", 0)
-                if ((sc >> 16) & 255) >= 252 and ((sc >> 8) & 255) >= 252 and (sc & 255) >= 252:
+                if not _visible_span(s, invis_rects):
                     continue
                 sr = pymupdf.Rect(s["bbox"])
-                if invis_rects and any((sr & ir).get_area() > 0.55 * max(sr.get_area(), 1e-4) for ir in invis_rects):
-                    continue
                 if any((sr & er).get_area() > 0.65 * max(sr.get_area(), 1e-3) for er in exclude_rects):
                     st_line_preview = " ".join(sp["text"].strip() for sp in l["spans"] if sp["text"].strip())
                     is_protected_head = (
@@ -634,17 +648,19 @@ def find_table_and_figure_regions(
 
     # Step 1: get raw blocks (span-filtered for line numbers) to find caption blocks
     td = page_td if page_td is not None else page.get_text("dict")
+    invisible = _invisible_text(page, td)
     # MuPDF may group two captions sharing a baseline into one block.
     text_blocks = []
     for b in td["blocks"]:
         if b["type"] != 0:
             continue
-        lines = b.get("lines", [])
+        lines = [{**line, "spans": [s for s in line["spans"] if _visible_span(s, invisible)]}
+                 for line in b.get("lines", [])]
         if len(lines) > 1 and all(CAPTION_START_RE.match("".join(s["text"] for s in line["spans"]).strip())
                                   for line in lines):
             text_blocks.extend({"lines": [line]} for line in lines)
         else:
-            text_blocks.append(b)
+            text_blocks.append({"lines": lines})
 
     blocks_info = []
     for b in text_blocks:
@@ -687,6 +703,35 @@ def find_table_and_figure_regions(
             "n_lines": len(lines_txt),
         })
 
+    graphics = None
+
+    def has_figure_layout(block):
+        # Smaller captions have distinct typography. For body-sized labels,
+        # require an adjacent graphic or a stack of labels beside the caption.
+        nonlocal graphics
+        if block["size"] <= body_sz - 0.5:
+            return True
+        if graphics is None:
+            graphics = [pymupdf.Rect(box) for kind, box in page.get_bboxlog()
+                        if kind in ("fill-image", "fill-path", "stroke-path", "fill-shade")]
+        rect = block["rect"]
+        for graphic in graphics:
+            if (graphic.width > W * 0.9 and graphic.height > H * 0.9) or graphic.height < body_sz:
+                continue
+            if (graphic.x1 > rect.x0 and graphic.x0 < rect.x1
+                    and -body_sz <= rect.y0 - graphic.y1 <= 3 * body_sz):
+                return True
+            if (graphic.y1 > rect.y0 and graphic.y0 < rect.y1
+                    and 0 <= max(rect.x0 - graphic.x1, graphic.x0 - rect.x1) <= 5 * body_sz):
+                return True
+        if not is_two_col and rect.width < W * 0.55:
+            labels = [b["rect"] for b in blocks_info if b["n_lines"] <= 2
+                      and len(b["text"].split()) <= 10 and not CAPTION_START_RE.match(b["text"])
+                      and (b["rect"].x1 <= rect.x0 or b["rect"].x0 >= rect.x1)
+                      and b["rect"].y1 > rect.y0 - 2 * body_sz and b["rect"].y0 < rect.y1 + 2 * body_sz]
+            return len(labels) >= 2 and any(r.y1 > rect.y0 and r.y0 < rect.y1 for r in labels)
+        return False
+
     # Find caption blocks
     fig_caps = []
     tab_caps = []
@@ -715,6 +760,8 @@ def find_table_and_figure_regions(
             else ("table" if kind_raw.startswith("tab")
                   else ("listing" if kind_raw.startswith("list") else "algorithm"))
         )
+        if kind == "figure" and not has_sep and not has_figure_layout(bi):
+            continue
         num = m.group(2)
         cap = CaptionItem(
             kind=kind, num=num, zone="main_core", page=page.number + 1,
@@ -1492,6 +1539,18 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
                     cur_run: list[CleanLine] = []
                     for pln in preamble_p1_lines:
                         pt = pln.text.strip()
+                        # A link can wrap after the last sentence, leaving
+                        # "Code is available" on the same line as the prose.
+                        if cur_run and re.search(r"https?://", pt):
+                            for line in (pln, cur_run[-1]):
+                                match = re.match(r"(.+[.!?])\s+(?:code|project|data(?:set)?|source code|https?://)\b", line.text, re.I)
+                                if match:
+                                    trimmed = dataclasses.replace(line, text=match[1])
+                                    if line is pln:
+                                        cur_run.append(trimmed)
+                                    else:
+                                        cur_run[-1] = trimmed
+                                    break
                         words = pt.split()
                         affiliation = re.search(r"\b(?:university|institute|college|laboratory|department|school)\b", pt, re.I)
                         is_meta = (

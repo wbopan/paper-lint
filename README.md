@@ -2,14 +2,14 @@
 
 An **offline-first, three-pillar linter** for ML, NLP, and Systems academic papers (LaTeX + compiled PDF).
 
-`paper-lint` runs **completely offline by default** in ~4–5 seconds (zero API keys, zero LLM calls, zero open-class hardcoded AI word blacklists) to catch figure style defects, LaTeX/BibTeX/layout/integrity bugs, and statistical deviations from a frozen baseline of **119 pre-ChatGPT (2020–2022, submitted ≤ June 2022) NeurIPS / ICML / ICLR Oral & Spotlight, ACL / EMNLP / NAACL Award, and USENIX OSDI / NSDI** papers (61 from 2020–2021, 58 from 2022). An optional `--llm` enhancer adds quote-verified semantic checks.
+`paper-lint` runs **completely offline by default** in ~4–5 seconds (no API keys or LLM calls) to catch figure style defects, LaTeX/BibTeX/layout/integrity bugs, and statistical deviations from a frozen baseline of **119 pre-ChatGPT (2020–2022, submitted ≤ June 2022) NeurIPS / ICML / ICLR Oral & Spotlight, ACL / EMNLP / NAACL Award, and USENIX OSDI / NSDI** papers (61 from 2020–2021, 58 from 2022). Layer 3 uses no open-class AI word blacklist. Layer 1 (`zlab_lint`) retains a few explicit editorial word reminders, including `novel`. An optional `--llm` enhancer adds quote-verified semantic checks.
 
 ## Three-Layer Diagnostic Output & Verdict Contract
 
 Every run opens with an explicit **Verdict** (`PASS`, `PASS_WITH_WARNINGS`, `NEEDS_REVISION`, or `INCOMPLETE`), an **Execution Coverage Contract** (source mode, `.tex`/`.bib` files expanded, pillars ran/skipped/errored, parse integrity, baseline SHA-256), and optional `--compare-prev` iteration deltas:
 
-- **Layer 1 (Hard Deterministic Fixes)**: `zlab_lint` formatting, layout, BibTeX, TeX↔PDF integrity, and table/figure placement defects + `figure_lint` visual style, raster-wrapper, outlined-text, WCAG outer-ring text contrast (`FG.contrast`), diagram left-accent card bars (`FG.card_style`), and truncated dot-abbreviation checks—localized to `file.tex:line`.
-- **Layer 2 (Localized Writing Hotspots)**: Concrete offending sentences, highest pre-2022 word-bigram LM surprisal sentences (zero-blacklist phrasing audit), repetitive `, while/whereas/yet` pivots, main-body CI/P90/p-value clutter, overloaded captions/tables, verbatim table-echo sentences, implicit novel 2-word compound concepts, core-concept naming variants (TF-IDF, zero wordlist), table row-label long parenthetical caveats, post-lint rhythm flatness advisories, and code primitives—with exact `file.tex:line` and Ctrl+F quotes.
+- **Layer 1 (Hard Deterministic Fixes)**: `zlab_lint` formatting, layout, BibTeX, TeX↔PDF integrity, and table/figure placement defects + `figure_lint` visual style, raster-wrapper, outlined-text, WCAG rendered text contrast (`FG.contrast`), diagram left-accent card bars (`FG.card_style`), and truncated dot-abbreviation checks—localized to `file.tex:line`.
+- **Layer 2 (Localized Writing Hotspots)**: Concrete offending sentences, highest pre-2022 word-bigram LM surprisal sentences, repetitive `, while/whereas/yet` pivots, main-body CI/P90/p-value clutter, overloaded captions/tables, verbatim table-echo sentences, implicit novel 2-word compound concepts, core-concept naming variants (TF-IDF, zero wordlist), table row-label long parenthetical caveats, post-lint rhythm flatness advisories, and code primitives—with exact `file.tex:line` and Ctrl+F quotes.
 - **Layer 3 (8-Family Pure Two-Sided Distributional Fidelity Scorecard)**: Empirical metrics evaluated purely symmetrically against the pre-2022 distribution (no hardcoded AI word blacklists and no subjective directional assumptions) across **3 severity tiers**:
   - **`EXTREME`** (`<=P2` or `>=P98`, or outside pre-2022 `[min, max]`): spotlighted at the top of Layer 3.
   - **`FAIL`** (`<P5` or `>P95` for interior distributions; `>P90` for zero-inflated `P10=0` distributions): counts toward the 8-family orthogonal pass gate.
@@ -20,7 +20,7 @@ Exact reference PDFs are recognized by SHA-256 regardless of filename. The CLI a
 
 ## Three Offline Pillars + Optional `--llm`
 
-1. **`figure_lint`** — Vector + pixel visual style auditing against **312 top-tier ML Oral benchmark figures** (`paper_lint/data/figlint_features.csv`, 25 directional LOO-calibrated layout/color/typography/line metrics at exact printed width parsed from `\includegraphics`, `\resizebox`, `wrapfigure`, and multi-page PDFs), geometry-based `plot` vs `diagram` inference, raster-inside-PDF and outlined-text detection, WCAG sRGB outer-ring text-contrast auditing (`<3.0:1`), diagram left-accent card-bar detection, interior word/number/dot-abbreviation checks, PDF caption reconciliation, and cross-figure visual consistency. Appendix figures are audited as `INFO` only.
+1. **`figure_lint`** — Vector + pixel visual style auditing against **312 top-tier ML Oral benchmark figures** (`paper_lint/data/figlint_features.csv`, 25 directional LOO-calibrated layout/color/typography/line metrics at exact printed width parsed from `\includegraphics`, `\resizebox`, `wrapfigure`, and multi-page PDFs), geometry-based `plot` vs `diagram` inference, raster-inside-PDF and outlined-text detection, WCAG sRGB rendered text-contrast auditing (`<3.0:1`), diagram left-accent card-bar detection, interior word/number/dot-abbreviation checks, PDF caption reconciliation, and cross-figure visual consistency. Appendix figures are audited as `INFO` only.
 2. **`writing_lint`** — Pure two-sided PDF-to-PDF distributional fidelity calibrated against **119 pre-ChatGPT (2020–2022) top-venue papers** (`paper_lint/data/ref_stats.json`, `ref_vocab.json`, `ref_bigrams.json.gz`, `ref_word_lm.txt.gz`, preserving `min/P5/P10/P25/P50/P75/P90/P95/max` quantiles across 6 venue slices) organized into **8 orthogonal zero-blacklist families**:
    - **Natural language breathing room**: function-word share, within-paper densest-paragraph P10 & worst-section minimum (anti-padding), auxiliary/modal share, average word length.
    - **Number load, scoreboards & statistical clutter**: abstract/body/worst-section numeric density, `vs. / pp / X/Y / →` telemetry shorthand, decimal share, verbatim table-number echoing, main-body `95% CI / P90 / p < / ±` statistical clutter, and spelled-out fractions.
@@ -94,9 +94,14 @@ paper-lint/
 
 ```bash
 python tests/test_paper_lint.py
-python scripts/build_ref_stats.py
+# Read-only comparison using the bundled data
 python scripts/build_ref_stats.py --compare DraftA=/path/to/main.pdf
+
+# Requires local PDFs from data/corpus_manifest.json
+python scripts/build_ref_stats.py --rebuild
 ```
+
+Only `--rebuild` writes reference data. It requires at least 20 valid papers and checks the staged files before swapping the package data directory atomically. Rebuilding requires Linux or macOS with filesystem support for atomic directory exchange. The comparison command and the CLI reject incomplete or inconsistent baselines.
 
 ## License & Acknowledgements
 

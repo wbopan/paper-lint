@@ -884,7 +884,7 @@ Work shows gains.\citep{k1}
 def test_v110_r4_r5_visual_and_semantic_regressions():
     """v1.1.0 regressions: page-1 author-block exclusion, clean topic-neutral metric dims,
     R4 post-lint signals (without/Because/spelled fractions/enumerated scaffolding/sent_len_std/table row parens),
-    TF-IDF core term variants, WCAG outer-ring text contrast (FG.contrast), and diagram card accent bars (FG.card_style)."""
+    TF-IDF core term variants, WCAG rendered text contrast (FG.contrast), and diagram card accent bars (FG.card_style)."""
     import pymupdf
     import pandas as pd
     from paper_lint.figure_lint.checker import lint_one_figure_pdf
@@ -912,7 +912,7 @@ def test_v110_r4_r5_visual_and_semantic_regressions():
     heads = [x["head"] for x in ctv["core_term_variants"]]
     assert "wiki" in heads and "model" not in heads, f"Unexpected core_term_variants: {ctv}"
 
-    # 4. WCAG outer-ring luminance contrast (white text on gold fill ~2.15:1 -> FG.contrast WARN; black text -> PASS)
+    # 4. WCAG rendered luminance contrast (white text on gold fill ~2.15:1 -> FG.contrast WARN; black text -> PASS)
     ref_csv = ROOT / "paper_lint" / "data" / "figlint_features.csv"
     if ref_csv.exists():
         ref_df = pd.read_csv(ref_csv)
@@ -1078,6 +1078,126 @@ def test_r9_reference_and_missing_data():
             assert json.loads(report.read_text())["verdict"]["status"] == "INCOMPLETE"
 
 
+def test_r10_caption_visibility_and_link():
+    import pymupdf as pm
+    from paper_lint.pdf_parser import extract_clean_lines, find_table_and_figure_regions
+
+    with pm.open() as doc:
+        for style in ({"color": (1, 1, 1)}, {"fill_opacity": .02}, {"render_mode": 3}, {}):
+            page = doc.new_page()
+            if style:
+                page.draw_rect((80, 60, 320, 95), fill=(.2, .4, .6))
+            page.insert_text((80, 112), "Figure 1", fontname="hebo", fontsize=10, **style)
+            page.insert_text((124, 112), "contrasts the two approaches on several tasks.", fontsize=10)
+            boxes, caps, *_ = find_table_and_figure_regions(page, 10, False)
+            assert not caps, (style, caps)
+            lines = extract_clean_lines(page, 10, False, boxes)
+            assert any("contrasts" in line.text for line in lines)
+        page = doc.new_page()
+        page.draw_rect((80, 60, 320, 95), fill=(.2, .4, .6))
+        page.insert_text((80, 112), "Figure 1", fontname="hebo", fontsize=10)
+        page.insert_text((124, 112), "Overview of the task.", fontsize=10)
+        _, caps, *_ = find_table_and_figure_regions(page, 10, False)
+        assert len(caps) == 1 and caps[0].kind == "figure"
+
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "article.pdf"
+        with pm.open() as doc:
+            page = doc.new_page()
+            prose = ["We investigate how the choice of training examples affects prediction accuracy.",
+                     "We evaluate two training methods on data collected from several sources.",
+                     "The first approach assigns equal weight to each source of training data.",
+                     "The second approach estimates the weights from an independent validation set.",
+                     "We repeat the comparison with new samples from each source.",
+                     "Both methods improve accuracy. Code is available", "at https://example.org/data."]
+            page.insert_text((70, 100), "\n".join(prose), fontsize=10)
+            page.insert_text((70, 220), "1 Introduction", fontsize=14)
+            doc.save(path)
+        abstract = parse_paper_pdf(path).abstract_text
+        assert abstract.endswith("Both methods improve accuracy."), abstract
+
+
+def test_r10_rendered_contrast():
+    import pandas as pd
+    import pymupdf as pm
+    from paper_lint.figure_lint.checker import DEFAULT_REF_CSV, lint_one_figure_pdf
+
+    ref = pd.read_csv(DEFAULT_REF_CSV)
+    with tempfile.TemporaryDirectory() as td:
+        for case in ("covered", "translucent", "tight", "wide"):
+            path = Path(td) / f"{case}.pdf"
+            with pm.open() as doc:
+                page = doc.new_page(width=300, height=150)
+                pix = pm.Pixmap(pm.csRGB, pm.IRect(0, 0, 300, 150), False)
+                pix.clear_with(255)
+                pix.set_rect(pm.IRect(10, 100, 280, 120), (20, 80, 180))
+                page.insert_image(page.rect, pixmap=pix)
+                badge = case in ("tight", "wide")
+                label = "Performance across conditions"
+                if badge:
+                    pad = 1 if case == "tight" else 7
+                    page.draw_rect((30-pad, 42-pad, 30+pm.get_text_length(label)+pad, 52+pad),
+                                   fill=(0, 0, 0), color=None)
+                page.insert_text((30, 50), label, color=(1, 1, 1) if badge else (0, 0, 0),
+                                 fill_opacity=.02 if case == "translucent" else 1)
+                if case == "covered":
+                    page.draw_rect((10, 20, 280, 70), fill=(1, 1, 1), color=None)
+                doc.save(path)
+            result = lint_one_figure_pdf(path, 4, "Performance plot", ref)
+            flags = {f["rule"]: f["severity"] for f in result["zlab_fig_flags"]}
+            assert (result["text_chars"] >= 20) == badge, (case, result["text_chars"])
+            assert (flags.get("FG.raster_wrapped") == "FAIL") == (not badge), (case, flags)
+            if badge:
+                assert "FG.contrast" not in flags, case
+
+
+def test_r10_read_only_compare_and_incomplete_baseline():
+    import shutil
+    import pymupdf as pm
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        shutil.copytree(ROOT / "paper_lint", root / "paper_lint", ignore=shutil.ignore_patterns("__pycache__"))
+        (root / "scripts").mkdir()
+        script = root / "scripts/build_ref_stats.py"
+        shutil.copyfile(ROOT / "scripts/build_ref_stats.py", script)
+        (root / "data").mkdir()
+        shutil.copyfile(ROOT / "data/corpus_manifest.json", root / "data/corpus_manifest.json")
+        with pm.open() as doc:
+            page = doc.new_page()
+            page.insert_text((70, 85), "1 Introduction", fontsize=14)
+            lines = [f"In experiment {i} we measure how the training examples affect accuracy on held out data."
+                     for i in range(22)]
+            page.insert_text((70, 110), "\n".join(lines), fontsize=10)
+            doc.save(root / "sample.pdf")
+        assert parse_paper_pdf(root / "sample.pdf").parse_integrity_ok
+
+        def run(*args):
+            return subprocess.run([sys.executable, *args], cwd=root, timeout=45, capture_output=True, text=True)
+
+        data = root / "paper_lint/data"
+        before = {p.name: p.read_bytes() for p in data.iterdir() if p.is_file()}
+        result = run(script, "--compare", "draft=sample.pdf")
+        assert result.returncode == 0 and "[draft]" in result.stdout, result.stderr
+        assert run(script).returncode != 0
+        result = run(script, "--rebuild")
+        assert result.returncode != 0 and "0 valid papers" in result.stderr, result.stderr
+        assert all((data / name).read_bytes() == raw for name, raw in before.items())
+
+        for n, dist, message in [(1, None, "Invalid writing baseline"),
+                                 (119, {}, "Invalid writing baseline"),
+                                 (119, {"unknown": {}}, "No comparable writing metrics")]:
+            stats = json.loads(before["ref_stats.json"])
+            stats["meta"]["parsed_valid"] = n
+            if dist is not None:
+                stats["all"] = dist
+            (data / "ref_stats.json").write_text(json.dumps(stats))
+            result = run("-m", "paper_lint.cli", "sample.pdf", "--strict", "--json", "out.json")
+            report = json.loads((root / "out.json").read_text())
+            assert result.returncode == 2 and report["verdict"]["status"] == "INCOMPLETE"
+            assert message in report["text_stats"]["error"], report["text_stats"]["error"]
+
+
 if __name__ == "__main__":
     test_numbers_and_citations_anti_evasion()
     test_citations_narrative_and_laundry()
@@ -1099,4 +1219,7 @@ if __name__ == "__main__":
     test_r9_float_boundaries()
     test_r9_abstract_and_visibility()
     test_r9_reference_and_missing_data()
+    test_r10_caption_visibility_and_link()
+    test_r10_rendered_contrast()
+    test_r10_read_only_compare_and_incomplete_baseline()
     print("ALL TESTS PASSED!")

@@ -13,7 +13,6 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
-import gzip
 import json
 import math
 import sys
@@ -29,19 +28,13 @@ from .writing_lint import (
     compare_against_reference,
     evaluate_orthogonal_families,
     extract_text_metrics,
-    load_word_lm,
 )
-from .writing_lint.reference import add_corpus_metrics, pdf_digest
+from .writing_lint.reference import add_corpus_metrics, load_baseline, pdf_digest
 from .zlab_lint import run_zlab_checks
 
 PKG_DATA_DIR = Path(__file__).resolve().parent / "data"
 REPO_DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 ALL_PILLARS = ("figure", "writing", "zlab")
-
-
-def _data_file(name: str) -> Path:
-    p = PKG_DATA_DIR / name
-    return p if p.exists() else (REPO_DATA_DIR / name)
 
 
 def resolve_inputs(
@@ -167,12 +160,12 @@ def compute_verdict(
     if ts_block.get("enabled") and n_fam_fail >= 3:
         bad_fams = [f["name"] for f in fam_eval.get("families", []) if f["status"] == "FAIL"]
         blockers.append(
-            f"Layer 3 ({n_fam_tot}-Family Distributional Fidelity): {n_fam_fail}/{n_fam_tot} orthogonal families outside pre-2022 [P5, P95] "
+            f"Layer 3 ({n_fam_tot}-Family Distributional Fidelity): {n_fam_fail}/{n_fam_tot} orthogonal families outside pre-2022 thresholds "
             f"(gate allows <=2): {', '.join(bad_fams)}."
         )
     elif ts_block.get("enabled") and n_fam_fail > 0:
         bad_fams = [f["name"] for f in fam_eval.get("families", []) if f["status"] == "FAIL"]
-        warnings_list.append(f"{n_fam_fail}/{n_fam_tot} writing families outside pre-2022 [P5, P95]: {', '.join(bad_fams)}.")
+        warnings_list.append(f"{n_fam_fail}/{n_fam_tot} writing families outside pre-2022 thresholds: {', '.join(bad_fams)}.")
 
     if coverage["source_mode"] == "pdf_only":
         warnings_list.append("PDF-only run: LaTeX source, BibTeX, and single-figure vector checks were NOT run.")
@@ -285,11 +278,6 @@ def lint_paper(
     pillars_error: list[str] = []
 
     # Pillar 2: writing_lint
-    ref_stats_path = _data_file("ref_stats.json")
-    ref_vocab_path = _data_file("ref_vocab.json")
-    ref_bigrams_path = _data_file("ref_bigrams.json.gz")
-    ref_word_lm_path = _data_file("ref_word_lm.txt.gz")
-
     ts_block: dict[str, Any] = {
         "enabled": "writing" in active,
         "status": "SKIPPED",
@@ -303,24 +291,22 @@ def lint_paper(
         "evidence": {},
     }
     if "writing" in active:
-        required = (ref_stats_path, ref_vocab_path, ref_bigrams_path, ref_word_lm_path)
-        missing = [p.name for p in required if not p.is_file()]
-        if missing:
-            ts_block["status"] = "ERROR"
-            ts_block["error"] = "Missing pre-2022 baseline files: " + ", ".join(missing)
+        try:
+            directory = PKG_DATA_DIR if PKG_DATA_DIR.is_dir() else REPO_DATA_DIR
+            ref_stats, ref_vocab, ref_bigrams, lm = load_baseline(directory)
+            if not ref_stats.get(ref_slice):
+                raise ValueError(f"Missing or empty baseline slice: {ref_slice}")
+        except ValueError as error:
+            ts_block.update(status="ERROR", error=str(error))
             pillars_error.append("writing")
-        elif not parsed.parse_integrity_ok:
-            ts_block["status"] = "INVALID_PARSE"
-            ts_block["error"] = "; ".join(parsed.parse_integrity_errors)
-            pillars_error.append("writing")
-        else:
+        if not parsed.parse_integrity_ok:
+            if not ts_block.get("error"):
+                ts_block.update(status="INVALID_PARSE", error="; ".join(parsed.parse_integrity_errors))
+                pillars_error.append("writing")
+        elif not ts_block.get("error"):
             ts_raw = extract_text_metrics(parsed, tex_proj=tex_proj)
-            ref_stats = json.loads(ref_stats_path.read_text(encoding="utf-8"))
-            ref_vocab = json.loads(ref_vocab_path.read_text(encoding="utf-8"))
-            with gzip.open(ref_bigrams_path, "rt", encoding="utf-8") as gz:
-                ref_bigrams = json.load(gz)
             add_corpus_metrics(ts_raw["metrics"], ts_raw["evidence"], ref_vocab, ref_bigrams,
-                               load_word_lm(ref_word_lm_path), pdf_digest(pdf_path))
+                               lm, pdf_digest(pdf_path))
 
             # Attach exact file.tex:line source locators to Layer 2 hotspots when TeX is available
             if tex_proj:
@@ -362,7 +348,11 @@ def lint_paper(
                 "slice_comparisons": sub_comparisons,
                 "evidence": ts_raw["evidence"],
             })
-            pillars_ran.append("writing")
+            if comparisons:
+                pillars_ran.append("writing")
+            else:
+                ts_block.update(status="ERROR", error=f"No comparable writing metrics for {ref_slice}")
+                pillars_error.append("writing")
 
     # Pillar 3: zlab_lint
     if "zlab" in active:

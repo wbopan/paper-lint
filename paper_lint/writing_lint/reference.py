@@ -12,15 +12,18 @@ Zero hardcoded open-class AI wordlists and zero subjective directional stereotyp
 """
 from __future__ import annotations
 
+import gzip
 import hashlib
+import json
 import math
+import zlib
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from .stats import METRIC_SPECS
-from .word_lm import score_word_lm
+from .word_lm import load_word_lm, score_word_lm
 
 # 8 orthogonal, zero-blacklist writing-quality families (no collinear duplicates within a family)
 ORTHOGONAL_FAMILIES: list[dict[str, Any]] = [
@@ -184,6 +187,43 @@ def compute_core_term_variants(
         "tfidf_core_hapax_pct": hapax_pct,
         "core_term_variants": variants[:8],
     }
+
+
+MIN_REFERENCE_PAPERS = 20
+BASELINE_FILES = ("ref_vocab.json", "ref_bigrams.json.gz", "ref_word_lm.txt.gz", "ref_stats.json")
+
+
+def load_baseline(directory: Path):
+    """Read one complete writing baseline. Small venue slices are allowed."""
+    missing = [name for name in BASELINE_FILES if not (directory / name).is_file()]
+    if missing:
+        raise ValueError("Missing pre-2022 baseline files: " + ", ".join(missing))
+    try:
+        generation = directory.stat()
+        stats = json.loads((directory / "ref_stats.json").read_text(encoding="utf-8"))
+        vocab = json.loads((directory / "ref_vocab.json").read_text(encoding="utf-8"))
+        with gzip.open(directory / "ref_bigrams.json.gz", "rt", encoding="utf-8") as gz:
+            bigrams = json.load(gz)
+        lm = load_word_lm(directory / "ref_word_lm.txt.gz")
+        if directory.stat().st_ino != generation.st_ino:
+            raise ValueError("Reference data changed during reading. Retry the comparison.")
+        meta = stats["meta"]
+        n = meta["parsed_valid"]
+        if n < MIN_REFERENCE_PAPERS:
+            raise ValueError(f"Only {n} reference papers, need at least {MIN_REFERENCE_PAPERS}")
+        counts = (meta["slice_counts"]["all"], meta["orthogonal_gate_calibration"]["n_papers"],
+                  vocab["n_docs"], len(vocab["pdf_sha256"]), bigrams["n_docs"], lm["n_docs"])
+        if any(count != n for count in counts):
+            raise ValueError(f"Inconsistent baseline counts: expected {n}, got {counts}")
+        if (not stats["all"] or not vocab["df"] or not bigrams["df"] or not lm["bi"]
+                or not lm["vocab"] or vocab["lm_token_df"].keys() != lm["v2i"].keys()
+                or len(lm["uni"]) != len(lm["vocab"]) + 2 or len(lm["prev_c"]) != len(lm["uni"])
+                or len(vocab["df"]) != vocab["n_unique_words"]
+                or len(bigrams["df"]) != bigrams["n_unique_bigrams"]):
+            raise ValueError("Empty or incomplete reference distributions")
+    except (OSError, EOFError, ValueError, KeyError, TypeError, IndexError, AttributeError, zlib.error) as exc:
+        raise ValueError(f"Invalid writing baseline: {exc}") from exc
+    return stats, vocab, bigrams, lm
 
 
 def pdf_digest(path: Path) -> str:

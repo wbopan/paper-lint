@@ -146,7 +146,7 @@ def render_markdown_report(result: dict[str, Any]) -> str:
     n_fam_tot = ofam.get("n_families_total", 8)
     lines.append(
         f"| Layer 3: {n_fam_tot}-Family Fidelity (`{ts.get('slice','all')}`, n={cov.get('slice_n',0)}) | `{ts.get('status','OK')}` | {ofam.get('n_families_fail',0)}/{n_fam_tot} fam | {ofam.get('n_families_warn',0)}/{n_fam_tot} fam | {ofam.get('n_extreme_total',0)} ext "
-        f"| {len(ts.get('comparisons',[]))} metrics (two-sided [P5,P95] gate + P5-P10/P90-P95 WARN) |"
+        f"| {len(ts.get('comparisons',[]))} metrics (two-sided P5/P95 or upper-tail P90 gate) |"
     )
     if llm and llm.get("enabled"):
         lf = llm.get("findings", [])
@@ -384,11 +384,19 @@ def render_markdown_report(result: dict[str, Any]) -> str:
         pr3 = gcal.get("pass_rate_le3_families_fail_pct", 94.0)
         bn = cov.get("baseline_n", gcal.get("n_papers", 119))
         lines.append(
-            f"> Pure symmetric two-sided pre-2022 fidelity (zero open-class blacklists, zero directional stereotypes). "
-            f"**EXTREME** (`<=P2`/`>=P98` or outside pre-2022 `[min, max]`), **FAIL** (`<P5`/`>P95`, or `>P90` when `P10=0`), **WARN** (`P5-P10`/`P90-P95` drift). "
+            f"> Pre-2022 distributional fidelity. "
+            f"**EXTREME** (`<=P2`/`>=P98` or outside pre-2022 `[min, max]`), **FAIL** (`<P5`/`>P95`, or `>P90` when `P10=0`), **WARN** (`P5-P10`/`P90-P95`, or `>P75` through `P90` when `P10=0`). "
             f"Pass gate allows <=2 failing families (strict LOO on {bn} pre-ChatGPT Orals: {pr2:.1f}% pass <=2, {pr3:.1f}% pass <=3)."
         )
         lines.append("")
+        def boundaries(item, warning=False):
+            row = cmp_by_key[item["key"]]
+            if row["zero_inflated"]:
+                return f"P75={row['p75']}, P90={row['p90']}"
+            if warning:
+                return f"P10={row['p10']}, P50={row['p50']}, P90={row['p90']}"
+            return f"P5={row['p5']}, P50={row['p50']}, P95={row['p95']}"
+
         extremes = ofam.get("extreme_outliers", [])
         if extremes:
             lines.append(f"### 3.1 Extreme Pre-2022 Tail Outliers ({len(extremes)} metric(s) at `<=P2` or `>=P98` / outside pre-2022 range)")
@@ -397,13 +405,13 @@ def render_markdown_report(result: dict[str, Any]) -> str:
                 tag = "EXTREME-LOW" if ex["side"] == "LOW" else "EXTREME-HIGH"
                 lines.append(
                     f"- **`{tag}` (P{ex['percentile']:.0f})** {ex['label']}: **{ex['value']}** "
-                    f"(pre-2022 min={ex['min']}, P5={ex['p5']}, P50={ex['p50']}, P95={ex['p95']}, max={ex['max']})"
+                    f"(pre-2022 min={ex['min']}, {boundaries(ex)}, max={ex['max']})"
                 )
             lines.append("")
 
         lines.append(f"### 3.2 {n_fam_tot}-Family Orthogonal Scorecard")
         lines.append("")
-        lines.append("| # | Orthogonal Family | Status | FAIL (<P5/>P95) | WARN (P5-10/90-95) | Key Outlier(s) vs Pre-2022 P50 |")
+        lines.append("| # | Orthogonal Family | Status | FAIL | WARN | Key Outlier(s) vs Pre-2022 P50 |")
         lines.append("|---:|---|---|---:|---:|---|")
         for idx, fm in enumerate(ofam["families"], start=1):
             if fm["status"] == "NA" or fm["n_present"] == 0:
@@ -414,7 +422,7 @@ def render_markdown_report(result: dict[str, Any]) -> str:
                     f"{x['label']}: **{x['value']}** ({x['side']} P{x['percentile']:.0f}, P50={x['p50']})"
                     for x in shown
                 )
-                detail_str = top_f or "Within pre-2022 [P10, P90]"
+                detail_str = top_f or "Within reference thresholds"
             lines.append(f"| {idx} | **{fm['name']}** | **{fm['status']}** | {fm['n_fail']}/{fm['n_present']} | {fm['n_warn']}/{fm['n_present']} | {detail_str} |")
         lines.append("")
         for fm in ofam["families"]:
@@ -424,24 +432,24 @@ def render_markdown_report(result: dict[str, Any]) -> str:
                     ext_b = " [EXTREME]" if x.get("is_extreme") else ""
                     lines.append(
                         f"  - `[FAIL {x['side']}{ext_b}]` {x['label']}: **{x['value']}** "
-                        f"(pre-2022 P5={x['p5']}, P50={x['p50']}, P95={x['p95']}; P{x['percentile']:.0f})"
+                        f"(pre-2022 {boundaries(x)}; P{x['percentile']:.0f})"
                     )
                 for x in fm.get("warning", []):
                     lines.append(
                         f"  - `[WARN {x['side']}]` {x['label']}: **{x['value']}** "
-                        f"(pre-2022 P10={x['p10']}, P50={x['p50']}, P90={x['p90']}; P{x['percentile']:.0f})"
+                        f"(pre-2022 {boundaries(x, warning=True)}; P{x['percentile']:.0f})"
                     )
         lines.append("")
 
         if ts.get("comparisons"):
             lines.append(f"<details><summary>Full Pre-2022 Metric Comparison Table ({len(ts['comparisons'])} Metrics)</summary>")
             lines.append("")
-            lines.append("| Group | Metric | Paper | P5 | P10 | P50 | P90 | P95 | Ref n | Midrank | Side | Status |")
-            lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|")
+            lines.append("| Group | Metric | Paper | P5 | P10 | P50 | P75 | P90 | P95 | Ref n | Midrank | Side | Status |")
+            lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|")
             for r in ts["comparisons"]:
                 st_disp = f"{r['status']}*" if r.get("is_extreme") else r["status"]
                 lines.append(
-                    f"| `{r['group']}` | {r['label']} | {r['value']} | {r['p5']} | {r['p10']} | {r['p50']} | {r['p90']} | {r['p95']} | {r.get('ref_n','-')} | P{r['percentile']:.0f} | {r.get('side','-')} | {st_disp} |"
+                    f"| `{r['group']}` | {r['label']} | {r['value']} | {r['p5']} | {r['p10']} | {r['p50']} | {r['p75']} | {r['p90']} | {r['p95']} | {r.get('ref_n','-')} | P{r['percentile']:.0f} | {r.get('side','-')} | {st_disp} |"
                 )
             lines.append("")
             lines.append("</details>")
