@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Rebuild bundled 2020-2023 baselines (ref_stats.json, ref_vocab.json, ref_bigrams.json.gz)
-and data/ref_papers_metrics.csv from 2020-2023 Oral/Spotlight/Award/Systems PDFs.
+and data/ref_papers_metrics.csv from 2020-2023 Oral/Spotlight/Award PDFs.
 
 Prints full LOO 8-family orthogonal pass-gate calibration across all valid 2020-2023 papers.
 
@@ -36,6 +36,8 @@ sys.path.insert(0, str(ROOT))
 from paper_lint.writing_lint.reference import (
     BASELINE_FILES, MIN_REFERENCE_PAPERS, add_corpus_metrics, joint_gate, load_baseline, pdf_digest,
 )
+from paper_lint.corpus import slices as venue_slices
+from paper_lint.local import measure_labels
 from paper_lint.layout import measure_layout
 from paper_lint.pdf_parser import parse_paper_pdf
 from paper_lint.writing_lint import (
@@ -69,6 +71,7 @@ def _parse_one(item: dict[str, Any]) -> dict[str, Any]:
     try:
         parsed = parse_paper_pdf(pdf_path, max_pages=20)
         res = extract_text_metrics(parsed)
+        labels, fonts = measure_labels(parsed)
         layout = measure_layout(parsed, res["metrics"]["main_words"])
         signal.alarm(0)
         m = res["metrics"]
@@ -92,7 +95,7 @@ def _parse_one(item: dict[str, Any]) -> dict[str, Any]:
             "ok": reason is None,
             "drop_reason": reason,
             "warnings": parsed.parse_warnings,
-            "metrics": m, "layout": layout,
+            "metrics": m, "layout": layout, "labels": labels, "fonts": fonts,
             "lower_word_counts": ev["lower_word_counts"],
             "content_bigram_counts": ev["content_bigram_counts"],
             "core_noun_mod_counts": ev.get("core_noun_mod_counts", {}),
@@ -171,6 +174,13 @@ def rebuild(stage: Path) -> None:
     if dropped or len(valid) < MIN_REFERENCE_PAPERS:
         raise ValueError(f"Only {len(valid)} valid papers, need all {len(papers)} and at least {MIN_REFERENCE_PAPERS}. Baseline unchanged.")
 
+    slices = venue_slices(valid)
+    # Keep the optional systems contrast set out of every fitted model.
+    valid = slices["all"]
+    if len(valid) < MIN_REFERENCE_PAPERS:
+        raise ValueError("Not enough AI reference papers")
+    print(f"Default: {len(valid)}. Optional systems: {len(slices['systems'])}.", flush=True)
+
     # 1. Build LOO unigram DF table (ref_vocab.json)
     df_counter = collections.Counter()
     for r in valid:
@@ -208,24 +218,30 @@ def rebuild(stage: Path) -> None:
     (stage / "ref_vocab.json").write_text(json.dumps(ref_vocab, ensure_ascii=False))
 
     # 3. Score each reference with its own counts removed.
-    for r in valid:
+    for r in slices["all_venues"]:
         add_corpus_metrics(r["metrics"], r, ref_vocab, ref_bigrams, word_lm_data, r["digest"])
 
-    slices = {
-        "all": valid,
-        "ml_nlp": [r for r in valid if r["genre"] == "ml_nlp"],
-        "systems_bench": [r for r in valid if r["genre"] == "systems_bench"],
-        "acl_award": [r for r in valid if r["venue"] in ("ACL", "EMNLP", "NAACL")],
-        "ml_oral_spotlight": [r for r in valid if r["venue"] in ("NeurIPS", "ICML", "ICLR")],
-        "usenix_systems": [r for r in valid if r["venue"] in ("OSDI", "NSDI")],
+    naming = collections.Counter(w for r in valid for key in r["labels"] for w in key.split())
+    if any(not r["labels"] for r in valid):
+        raise ValueError("Missing naming slots")
+    local = {
+        "name_counts": dict(naming),
+        "two_word_share": sorted(100 * sum(len(k.split()) == 2 for k in r["labels"]) / len(r["labels"]) for r in valid),
+        "venues": {r["digest"]: r["venue"] for r in valid},
+        "font_ratios": {
+            name: sorted(f["ratio"] for r in group for f in r["fonts"])
+            for name, group in {**slices, **{v: [r for r in valid if r["venue"] == v]
+                                for v in sorted({r["venue"] for r in valid})}}.items()
+        }
     }
     ref_stats: dict[str, Any] = {
+        "local": local,
         "meta": {
-            "schema": "1.2.0",
+            "schema": "1.3.0",
             "files": {name: pdf_digest(stage / name) for name in BASELINE_FILES if name != "ref_stats.json"},
             "lm_counts": [len(word_lm_data["bi"]), word_lm_data["total_tokens"]],
             "cutoff": "Selected 2020-2023 papers including 10 ICLR preprints",
-            "total_corpus_pdfs": len(papers),
+            "total_corpus_pdfs": len(valid),
             "parsed_valid": len(valid),
             "dropped_parse": len(dropped),
             "drop_reasons": dict(collections.Counter(d["drop_reason"] for d in dropped)),

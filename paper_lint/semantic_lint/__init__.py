@@ -1,6 +1,7 @@
 """Optional local language diagnostics, independent of the publication gate."""
 
 import json
+import math
 from collections import defaultdict
 from pathlib import Path
 
@@ -52,10 +53,23 @@ def retrieval(paras):
     return best, index
 
 
-def run(paper, scope):
-    from .model import measure, paragraphs
+def read_reference(scope, count):
+    try:
+        refs = json.loads((Path(__file__).parents[1] / "data/ref_semantic_stats.json").read_text())[scope]
+        if refs.keys() != WHY.keys() or any(
+            len(values) != count or sorted(values) != values or not all(map(math.isfinite, values))
+            for values in refs.values()
+        ):
+            raise ValueError("missing or invalid measurements")
+        return refs
+    except (OSError, KeyError, ValueError, TypeError, AttributeError) as error:
+        raise ValueError(f"Invalid semantic baseline for {scope}: {error}") from error
 
-    refs = json.loads((Path(__file__).parents[1] / "data/ref_semantic_stats.json").read_text())[scope]
+
+def run(paper, scope, refs):
+    from .model import measure, paragraphs, nlp
+    from .captions import caption_hits
+
     paras = paragraphs(paper)
     metrics, verbs = measure(paras)
     pairs, index = retrieval(paras)
@@ -83,5 +97,6 @@ def run(paper, scope):
         comparisons=rows,
         missing=[k for k, v in metrics.items() if v is None],
         surprising=verbs,
+        caption_hits=caption_hits(paper, nlp),
         retrieval_only=dict(pairs=pairs, shared_heads=index),
     )

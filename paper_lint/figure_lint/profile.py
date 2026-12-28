@@ -1,6 +1,7 @@
 """Exploratory comparisons on main PDF crops, distinct from source-art gates."""
 
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -97,12 +98,23 @@ def profiles(paper, refs, emit):
                     refs,
                     "single figure",
                     "Two or more counts above P95",
-                    "Labels and numbers compete for attention before readers can see the comparison. Check the crop for nearby prose.",
+                    "Labels and numbers compete for attention before readers can see the comparison.",
                     loc,
                 )
             if clip.is_empty:
                 continue
             paths = [d for d in page.get_drawings() if d["rect"].intersects(clip)]
+            effect = effects(page, clip, paths)
+            emit(
+                "FG.shadow_gradient",
+                "WARN" if effect else "INFO",
+                {},
+                {},
+                "single figure",
+                ", ".join(effect) or "No shading or offset shadow detected",
+                "Shading and shadows can imply depth or importance unrelated to the data.",
+                loc,
+            )
             kind = _infer_figure_type_from_geometry(
                 dict(
                     n_num_labels_total=f.n_numbers,
@@ -112,6 +124,27 @@ def profiles(paper, refs, emit):
                 ),
                 captions.get((f.page, f.caption_num), ""),
             )
+            if f.n_words < 5:
+                coverage = max(
+                    (
+                        (pm.Rect(img["bbox"]) & clip).get_area() / clip.get_area()
+                        for img in page.get_image_info()
+                    ),
+                    default=0,
+                )
+                if coverage >= 0.70 and (
+                    kind == "plot" or (pixels(page, clip, 1).min(2) > 244).mean() >= 0.35
+                ):
+                    emit(
+                        "FG.raster_wrapped",
+                        "FAIL",
+                        {},
+                        {},
+                        "single figure",
+                        f"Raster image covers {coverage:.0%} of a chart crop with fewer than five words",
+                        "Bitmap labels and traces can lose detail at print size.",
+                        loc,
+                    )
             color = colors(page, clip, kind)
             if color:
                 emit(
@@ -139,3 +172,45 @@ def profiles(paper, refs, emit):
                         loc,
                         boxes=boxes[:5],
                     )
+
+
+def effects(page, clip, paths):
+    """Limit shade paints and offset translucent backgrounds to this crop."""
+    found = []
+    for kind, bbox in page.get_bboxlog():
+        if kind != "fill-shade":
+            continue
+        if pm.Rect(bbox).is_infinite or max(map(abs, bbox)) > 1e7:
+            # Unbounded axial shades inherit clipping paths. MuPDF's SVG
+            # renderer emits their clipped extents as positioned images.
+            svg = page.get_svg_image(text_as_path=False)
+            boxes = re.findall(
+                r'<image x="([-.0-9]+)" y="([-.0-9]+)" width="([.0-9]+)" height="([.0-9]+)"', svg
+            )
+            if not any(
+                pm.Rect(x, y, x + w, y + h).intersects(clip) for x, y, w, h in (map(float, b) for b in boxes)
+            ):
+                continue
+        elif not pm.Rect(bbox).intersects(clip):
+            continue
+        found.append("gradient")
+        break
+    boxes = [
+        p for p in paths if p["rect"] in clip and p.get("fill") is not None and (is_rect(p) or is_rounded(p))
+    ]
+    for i, back in enumerate(boxes):
+        if not 0 < back["fill_opacity"] < 1:
+            continue
+        b = back["rect"]
+        for front in boxes[i + 1 :]:
+            a = front["rect"]
+            if (
+                abs(a.width - b.width) <= 1
+                and abs(a.height - b.height) <= 1
+                and 0.25 < max(abs(a.x0 - b.x0), abs(a.y0 - b.y0)) <= 8
+                and a.intersects(b)
+                and front["fill_opacity"] > back["fill_opacity"]
+            ):
+                found.append("offset shadow")
+                return found
+    return found

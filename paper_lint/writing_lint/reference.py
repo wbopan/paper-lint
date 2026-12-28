@@ -1,7 +1,7 @@
-"""2020–2023 pure two-sided distributional fidelity, LOO lexical/bigram stats, and 8-family orthogonal scorecard.
+"""2020–2023 distributional fidelity, LOO lexical/bigram stats, and 8-family orthogonal scorecard.
 
 Zero hardcoded open-class AI wordlists and zero subjective directional stereotypes:
-  - Interior distributions (2020–2023 P10 > 0) are scored purely symmetrically on BOTH tails:
+  - Interior distributions use both tails except for upper-only density and friction measurements:
       EXTREME: <= P2 or >= P98 (or outside 2020–2023 [min, max]) — top spotlight
       FAIL:    < P5 or > P95 (5% low + 5% high = 10% tail)      — counts toward family gate
       WARN:    P5..P10 or P90..P95                              — explicitly surfaced for polishing
@@ -22,9 +22,19 @@ from typing import Any
 
 import numpy as np
 
+from ..corpus import VENUES
 from ..diagnostics import writing_reason
 from .stats import METRIC_SPECS
 from .word_lm import load_word_lm, score_word_lm
+
+# Low counts of these signals do not warrant adding complexity to a paper.
+UPPER_ONLY = {
+    "unexplained_acronym_rate", "modifier_stack_per_1000w", "scoreboard_per_1000w",
+    "sent_num_max", "triadic_list_per_1000w", "contrastive_frame_per_1000w",
+    "without_sent_pct", "because_open_pct", "unseen_bigram_per_1000w",
+    "unseen_rep_bigram_per_1000w", "vocab_surprisal_loo", "word_lm_sent_sd", "sent_concepts_mean",
+}
+
 
 # 8 orthogonal, zero-blacklist writing-quality families (no collinear duplicates within a family)
 ORTHOGONAL_FAMILIES: list[dict[str, Any]] = [
@@ -70,7 +80,7 @@ ORTHOGONAL_FAMILIES: list[dict[str, Any]] = [
         "metrics": [
             "because_open_pct", "without_sent_pct", "latin_abbr_sent_pct", "vague_quant_per_1000w",
             "comma_pivot_pct", "spatial_prep_pct", "pronoun_opener_pct", "copula_sent_pct",
-            "indef_article_share_pct", "coord_sent_pct", "nodet_sent_pct", "end_appendix_pct",
+            "indef_article_share_pct", "coord_sent_pct", "end_appendix_pct",
         ],
         "fix_hint": "Align closed-class grammar with 2020–2023 papers: refer back to established objects ('the/this/it'), avoid repetitive 'Because...' openers and 'without ...' qualifiers, keep natural scholarly markers ('e.g./i.e./several'), and vary clause connectives.",
     },
@@ -194,7 +204,7 @@ MIN_REFERENCE_PAPERS = 20
 BASELINE_FILES = ("ref_vocab.json", "ref_bigrams.json.gz", "ref_word_lm.txt.gz", "ref_stats.json")
 
 
-SLICES = ("all", "ml_nlp", "systems_bench", "acl_award", "ml_oral_spotlight", "usenix_systems")
+SLICES = tuple(VENUES)
 
 
 def validate_generation(directory, stats, lm):
@@ -227,7 +237,7 @@ def validate_generation(directory, stats, lm):
             or gate["joint_pass_count"] != gate["joint_pass_by_cap"][str(cap)]
             or gate["joint_pass_rate_pct"] != round(100 * (gate["joint_pass_count"] / gate["n_papers"]), 2)):
         raise ValueError("Inconsistent joint gate calibration")
-    if meta["schema"] != "1.2.0":
+    if meta["schema"] != "1.3.0":
         raise ValueError("Unsupported baseline schema")
     for name in BASELINE_FILES:
         if name != "ref_stats.json" and meta["files"][name] != pdf_digest(directory / name):
@@ -347,18 +357,18 @@ def compare_against_reference(
         # thresholds as the report, including ties at the boundaries.
         if mode == "info":
             status = "INFO"
-            if not zero_inflated and fval < p10:
+            if key not in UPPER_ONLY and not zero_inflated and fval < p10:
                 side = "LOW"
             elif fval > p90:
                 side = "HIGH"
         elif mode == "fidelity":
-            if not zero_inflated and fval < p5:
+            if key not in UPPER_ONLY and not zero_inflated and fval < p5:
                 status, side = "FAIL", "LOW"
                 is_extreme = fval <= p2
             elif fval > (p90 if zero_inflated else p95):
                 status, side = "FAIL", "HIGH"
                 is_extreme = fval >= p98
-            elif not zero_inflated and fval < p10:
+            elif key not in UPPER_ONLY and not zero_inflated and fval < p10:
                 status, side = "WARN", "LOW"
             elif fval > (p75 if zero_inflated else p90):
                 status, side = "WARN", "HIGH"
@@ -385,6 +395,7 @@ def compare_against_reference(
             "slice": group_key,
             "criterion": ("Descriptive only" if mode=="info" else
                           "FAIL >P90, WARN >P75, extreme at P98" if zero_inflated else
+                          "FAIL >P95, WARN >P90, extreme at P98" if key in UPPER_ONLY else
                           "FAIL outside P5–P95, WARN outer P10–P90 bands, extreme at P2/P98"),
             "why": writing_reason(key,group,side),
             "localization": label,

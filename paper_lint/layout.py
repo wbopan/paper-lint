@@ -170,7 +170,7 @@ def layout_findings(paper, words, refs, active, project=None):
             refs,
             "two-column",
             "Distance ≥2 pages or full-width share ≥P95 with ≥4 floats",
-            "Page turns separate evidence from its explanation. Frequent full-width floats interrupt both columns.",
+            "Distant figures force page turns and frequent full-width figures interrupt both columns.",
             ", ".join(
                 f"{f['id']} p.{f['page']} first {f['first'] or 'unknown'} gap {f['distance'] if f['distance'] is not None else 'unknown'}"
                 for f in floats

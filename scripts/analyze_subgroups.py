@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Compare one or more papers across ALL pre-2022 venue/genre slices
-(all, acl_award, ml_oral_spotlight, usenix_systems).
+"""Compare one or more papers across 2020–2023 venue slices
+(all, acl_award, ml, two_col_ai).
 
 Usage:
   python scripts/analyze_subgroups.py --target PaperA=/path/to/paper_a_dir --target PaperB=/path/to/paper_b_dir
@@ -34,7 +34,7 @@ def main() -> None:
         results.append((name, lint_paper(path, name_override=name, pillars={"writing"})))
 
     label_map = {k: lbl for k, _, lbl, _ in METRIC_SPECS}
-    hdr = f"{'Metric':40s} | {'All P50(P90)':>13s} | {'ACL P50(P90)':>13s} | {'ML  P50(P90)':>13s} | {'Sys P50(P90)':>13s}"
+    hdr = f"{'Metric':40s} | {'All P50(P90)':>13s} | {'ACL P50(P90)':>13s} | {'ML  P50(P90)':>13s} | {'2col P50(P90)':>13s}"
     for name, _ in results:
         hdr += f" | {name[:7]:>7s}"
     print(f"=== SUBGROUP P50(P90) CHECK (n_valid={meta['parsed_valid']}/{meta['total_corpus_pdfs']}, venues={meta['by_venue']}) ===")
@@ -44,9 +44,9 @@ def main() -> None:
         def fmt(sl: str) -> str:
             d = ref_stats.get(sl, {}).get(k)
             return f"{d['p50']:.2f}({d['p90']:.2f})" if d else "n/a"
-        row = f"{label_map.get(k, k)[:40]:40s} | {fmt('all'):>13s} | {fmt('acl_award'):>13s} | {fmt('ml_oral_spotlight'):>13s} | {fmt('usenix_systems'):>13s}"
+        row = f"{label_map.get(k, k)[:40]:40s} | {fmt('all'):>13s} | {fmt('acl_award'):>13s} | {fmt('ml'):>13s} | {fmt('two_col_ai'):>13s}"
         for _, res in results:
-            v = res["text_stats"]["metrics"].get(k)
+            v = res["raw_metrics"].get(k)
             vs = f"{v:.2f}" if isinstance(v, (int, float)) else "-"
             row += f" | {vs:>7s}"
         print(row)

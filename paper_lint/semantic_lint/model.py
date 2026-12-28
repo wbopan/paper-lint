@@ -1,6 +1,6 @@
 """Local SciBERT diagnostics. Only imported on request."""
 
-import random
+import hashlib
 import re
 
 import numpy as np
@@ -39,6 +39,13 @@ def paragraphs(paper):
     ]
 
 
+def selected_sentences(sentences):
+    indices = range(len(sentences))
+    if len(sentences) <= 400:
+        return set(indices)
+    return set(sorted(indices, key=lambda i: hashlib.sha256(sentences[i].encode()).digest())[:400])
+
+
 @torch.inference_mode()
 def measure(paras):
     S = []
@@ -48,8 +55,7 @@ def measure(paras):
             if len(t.split()) >= 12 and 8 <= len(s.split()) <= 60:
                 S.append(dict(s=s, i=i, para=pi, sec=sec, p=p))
             i += 1
-    rng = random.Random(42)
-    chosen = set(rng.sample(range(len(S)), min(len(S), 80)))
+    chosen = selected_sentences([r["s"] for r in S])
     verbs = []
     rows = []
     for j, (r, doc) in enumerate(zip(S, nlp.pipe([s["s"] for s in S], batch_size=32))):
@@ -76,7 +82,7 @@ def measure(paras):
         if not candidates:
             continue
         enc = tok(r["s"], return_offsets_mapping=True)
-        for v in rng.sample(candidates, min(len(candidates), 2)):
+        for v in candidates:
             if len(enc["input_ids"]) > 512:
                 continue
             span = (v["off"], v["off"] + len(v["verb"]))

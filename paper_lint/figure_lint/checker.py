@@ -650,8 +650,8 @@ def check_cross_figure_consistency(figures: list[dict[str, Any]]) -> list[dict[s
         detail = ", ".join(f"{Path(fg['rel_path']).name}:{fg['main_font']}" for fg in valid)
         flags.append({
             "rule": "FG.cons.font",
-            "severity": "WARN",
-            "message": f"Inconsistent font families across main-body figures ({len(fonts)} distinct: {sorted(fonts)}; {detail}). Standardize on one sans-serif font.",
+            "severity": "INFO",
+            "message": f"Font families across main-body figures ({len(fonts)} distinct: {sorted(fonts)}; {detail}).",
         })
 
     fmeds = [(Path(fg["rel_path"]).name, fg["font_med"]) for fg in valid if fg.get("font_med")]

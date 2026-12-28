@@ -1065,17 +1065,18 @@ def test_r9_reference_and_missing_data():
             report = root / "report.json"
             args = [sys.executable, "-m", "paper_lint.cli", str(copy), "--strict", "--json", str(report)]
             subprocess.run(args, cwd=ROOT, check=True, timeout=45)
-            ts = json.loads(report.read_text())["text_stats"]
+            data = json.loads(report.read_text())
+            ts = data["text_stats"]
             assert ts["orthogonal_families"]["n_families_fail"] == 1
             with (ROOT / "data/ref_papers_metrics.csv").open() as stream:
                 expected = next(r for r in csv.DictReader(stream) if r["id"] == pdf.stem)
             for k in ("unseen_bigram_per_1000w", "word_lm_h2", "word_lm_sent_sd", "vocab_surprisal_loo"):
-                assert ts["metrics"][k] == float(expected[k])
+                assert data["raw_metrics"][k] == float(expected[k])
             shutil.copytree(ROOT / "paper_lint", root / "paper_lint",
                             ignore=shutil.ignore_patterns("__pycache__", "ref_word_lm.txt.gz"))
             result = subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=45)
             assert result.returncode == 2 and "ref_word_lm.txt.gz" in result.stderr, result.stderr
-            assert json.loads(report.read_text())["verdict"]["status"] == "INCOMPLETE"
+            assert json.loads(report.read_text())["verdict"]["status"] == "Incomplete"
 
 
 def test_r10_caption_visibility_and_link():
@@ -1206,7 +1207,7 @@ def test_r10_read_only_compare_and_incomplete_baseline():
                          ("-m", "paper_lint.cli", "sample.pdf", "--strict", "--json", "out.json")]:
                 result = run(*args)
                 assert result.returncode == 2 and "Traceback" not in result.stderr, (corruption, result)
-            assert json.loads((root / "out.json").read_text())["verdict"]["status"] == "INCOMPLETE"
+            assert json.loads((root / "out.json").read_text())["verdict"]["status"] == "Incomplete"
         (data / "ref_word_lm.txt.gz").write_bytes(before["ref_word_lm.txt.gz"])
         for n, dist, message in [(1, None, "Invalid writing baseline"),
                                  (119, {}, "Invalid writing baseline"),
@@ -1218,7 +1219,7 @@ def test_r10_read_only_compare_and_incomplete_baseline():
             (data / "ref_stats.json").write_text(json.dumps(stats))
             result = run("-m", "paper_lint.cli", "sample.pdf", "--strict", "--json", "out.json")
             report = json.loads((root / "out.json").read_text())
-            assert result.returncode == 2 and report["verdict"]["status"] == "INCOMPLETE"
+            assert result.returncode == 2 and report["verdict"]["status"] == "Incomplete"
             assert message in report["text_stats"]["error"], report["text_stats"]["error"]
 
 
@@ -1350,7 +1351,7 @@ def test_v12_parser_and_cli():
         subprocess.check_output(
             cmd + ["--version"], cwd=ROOT, text=True, timeout=30
         ).strip()
-        == "paper-lint 1.2.0"
+        == "paper-lint 1.3.0"
     )
     with tempfile.TemporaryDirectory() as td:
         path = Path(td) / "sample.pdf"
@@ -1409,24 +1410,23 @@ def test_v12_parser_and_cli():
         data = json.loads(path.with_suffix(".json").read_text())
         assert data["semantic"]["status"] == "UNAVAILABLE"
         assert "Never pad text" in data["guidance"] and path.with_suffix(".md").read_text().startswith("> " + data["guidance"])
-        assert data["diagnostics"] and all(
-            {
-                "value",
-                "percentile",
-                "reference",
-                "slice",
-                "tier",
-                "why",
-                "criterion",
-                "localization",
-            }
-            <= r.keys()
-            for r in data["diagnostics"]
-        )
-        assert (
-            "| Value & Percentile | Criterion | Why | Localization |"
-            in path.with_suffix(".md").read_text()
-        )
+        assert_flat(data)
+        assert "## Checks" in path.with_suffix(".md").read_text()
+        assert all(r["id"] not in path.with_suffix(".md").read_text().split("`")[1::2]
+                   for r in data["checks"] if r["status"] == "Good")
+
+
+def assert_flat(data):
+    assert data["raw_metrics"] and data["checks"]
+    ids = set()
+    rank = []
+    for row in data["checks"]:
+        assert all(row[k] for k in ("id", "title", "value_and_range", "why", "where"))
+        assert isinstance(row["blocks_gate"], bool)
+        assert row["id"] not in ids
+        ids.add(row["id"])
+        rank.append(["Needs Revision", "Can Be Improved", "Good"].index(row["status"]))
+    assert rank == sorted(rank)
 
 
 def test_v12_diagnostic_scope():
@@ -1454,7 +1454,7 @@ def test_v12_diagnostic_scope():
 
         def run(pillar, expected):
             result = subprocess.run(
-                [sys.executable, "-m", "paper_lint.cli", str(root), "--only", pillar,
+                [sys.executable, "-m", "paper_lint.cli", str(root), "--only", pillar, "--all",
                  "--strict", "--out", str(root / "out.md"), "--json", str(root / "out.json")],
                 cwd=ROOT, capture_output=True, text=True, timeout=45,
             )
@@ -1462,10 +1462,10 @@ def test_v12_diagnostic_scope():
             return json.loads((root / "out.json").read_text()), (root / "out.md").read_text()
 
         data, md = run("writing", 1)
-        row = next(x for x in data["diagnostics"] if x.get("key") == "abs_concl_num_overlap")
+        row = next(x for x in data["checks"] if x.get("id") == "abs_concl_num_overlap")
         assert data["text_stats"]["evidence"]["abs_concl_shared_numbers"] == ["300", "3000"]
         assert "abstract" in row["why"] and "conclusion" in row["why"]
-        loc = row["localization"]
+        loc = row["where"]
         assert all(x in loc for x in ("300, 3000", "p.1 Abstract", "p.3", "Conclusion"))
         assert "p.2" not in loc and loc in md
 
@@ -1482,16 +1482,17 @@ def test_v12_diagnostic_scope():
                 + r"\begin{figure}\includegraphics{chart.pdf}\caption{Results}\end{figure}\end{document}"
             )
             data, md = run("figure", 0 if appendix else 1)
-            rows = [x for x in data["diagnostics"] if "chart.pdf" in x["localization"]]
+            rows = [x for x in data["raw_findings"] if "chart.pdf" in x.get("location", "")]
             flag = next(x for x in rows if x["rule"] == "FG.raster_wrapped")
             tier = "INFO" if appendix else "FAIL"
-            assert flag["tier"] == flag["severity"] == tier
+            assert flag["severity"] == tier
             assert all(x["zone"] == ("appendix" if appendix else "main")
                        and x["blocks_gate"] == (not appendix) for x in rows)
-            line = next(s for s in md.splitlines() if s.startswith("| ") and "FG.raster_wrapped" in s)
-            assert f"**{tier}**" in line and ("Appendix" in line) == appendix
+            line = next(s for s in md.splitlines() if s.startswith("- ") and "FG.raster_wrapped" in s)
+            assert ("**Good**" if appendix else "**Needs Revision**") in line
+            assert ("Appendix" in next(x["where"] for x in data["checks"] if x["id"] == "FG.raster_wrapped")) == appendix
             if appendix:
-                assert flag["raw_severity"] == "FAIL" and all(x["tier"] == "INFO" for x in rows)
+                assert flag["raw_severity"] == "FAIL" and all(x["severity"] == "INFO" for x in rows)
                 assert all("FAIL" not in s for s in md.splitlines() if "FG.raster_wrapped" in s)
 
 
@@ -1502,10 +1503,10 @@ def test_v12_joint_gate():
     stats = json.loads((ROOT / "paper_lint/data/ref_stats.json").read_text())
     calibration = stats["meta"]["orthogonal_gate_calibration"]
     assert calibration["max_extreme_outliers"] == 9
-    assert calibration["joint_pass_count"] == 135 and calibration["n_papers"] == 171
-    assert calibration["joint_pass_rate_pct"] == 78.95
-    assert calibration["extreme_quantiles"] == {"p50": 5, "p75": 8, "p90": 11, "p95": 12.5, "p100": 25}
-    assert sum(calibration["extreme_hist"].values()) == 171
+    assert calibration["joint_pass_count"] == 117 and calibration["n_papers"] == 149
+    assert calibration["joint_pass_rate_pct"] == 78.52
+    assert calibration["extreme_quantiles"] == {"p50": 5, "p75": 7, "p90": 11, "p95": 11.599999999999994, "p100": 24}
+    assert sum(calibration["extreme_hist"].values()) == 149
     with (ROOT / "data/ref_papers_metrics.csv").open() as stream:
         rows = list(csv.DictReader(stream))
     # Replay real measurements against the frozen distribution used at inference.
@@ -1533,11 +1534,182 @@ def test_v12_joint_gate():
             report = json.loads(output.read_text())
             gate = report["text_stats"]["orthogonal_families"]
             assert gate["n_families_fail"] <= 2 and gate["extreme_limit_exceeded"]
-            assert run.returncode == 1 and report["verdict"]["status"] == "NEEDS_REVISION", run
-            assert "EXTREME count" in md.read_text() and "135/171" in md.read_text()
+            assert run.returncode == 1 and report["verdict"]["status"] == "Needs Revision", run
+            assert "EXTREME" in md.read_text() and "n=149" in md.read_text()
+
+
+def test_v13_tail_policy():
+    from paper_lint.checks import CORE, GOOD, IMPROVE, writing_checks
+    from paper_lint.writing_lint.reference import UPPER_ONLY, evaluate_orthogonal_families, joint_gate
+
+    stats = json.loads((ROOT / "paper_lint/data/ref_stats.json").read_text())
+    pdf = ROOT / "data/corpus_pdfs/acl_2022_acl_long_110.pdf"
+    excluded = {"nodet_sent_pct", "semicolon_per_1000w", "fig_subpanels_mean", "display_eq_per_main_page",
+                "method_word_share_pct", "eval_word_share_pct"}
+    assert not CORE.intersection(excluded)
+    assert {"word_lm_h2", "word_lm_sent_sd", "prose_zlib_2k", "para_words_std", "mattr_100",
+            "fw_bigram_sim_pct", "infinitive_to_per_1000w", "echo_delta_pct"} <= CORE
+    for key in UPPER_ONLY:
+        low = compare_against_reference({key:0}, stats)[0]
+        assert low["status"] in {"PASS", "INFO"} and not low["is_extreme"], key
+    if pdf.exists():
+        paper = parse_paper_pdf(pdf)
+        assert paper.is_two_col
+        para = next(p for p in paper.paragraphs if p.zone == "main_core" and not p.is_list_item)
+        paper.paragraphs = [para]
+        for n in (18, 19, 24, 25):
+            para.n_lines = n
+            hits = [x for x in run_zlab_checks(paper)["findings"] if x["rule"] == "S.2"]
+            assert bool(hits) == (n > 24), hits
+
+        def polished(key, value):
+            comparisons = compare_against_reference({key:value}, stats)
+            gate = evaluate_orthogonal_families(comparisons)
+            gate.update(joint_gate(gate, stats))
+            ts = dict(slice="all", comparisons=comparisons, evidence={}, orthogonal_families=gate)
+            return list(writing_checks(paper, ts, stats, True))
+
+        for key in UPPER_ONLY:
+            row, = polished(key, 0)
+            assert row["status"] == GOOD and "≤P85" in row["value_and_range"]
+            high, = polished(key, stats["all"][key]["max"] + 1)
+            assert high["status"] == IMPROVE and high["blocks_gate"]
+        for key in excluded:
+            assert not polished(key, 0)
+
+
+def test_v13_corpus_and_checks():
+    import hashlib
+    import csv
+    from paper_lint.checks import WRITING, verdict, GOOD, REVISION, IMPROVE, INCOMPLETE
+    from paper_lint.writing_lint import METRIC_SPECS
+
+    specs = " ".join(WRITING.values()).split()
+    assert len(specs) == len(set(specs))
+    assert set(specs) == {k for k, _, _, mode in METRIC_SPECS if mode == "fidelity"}
+    stats = json.loads((ROOT / "paper_lint/data/ref_stats.json").read_text())
+    meta = stats["meta"]
+    assert meta["slice_counts"] == dict(all=149, ml=115, nlp=34, acl_award=34, iclr_oral=28, two_col_ai=71, systems=22, all_venues=171)
+    assert meta["dropped_parse"] == 0 and meta["parsed_valid"] == 149
+    assert len(stats["local"]["two_word_share"]) == 149
+    from paper_lint.semantic_lint import read_reference
+    for scope, n in meta["slice_counts"].items():
+        assert len(read_reference(scope, n)) == 5
+    papers = json.loads((ROOT / "data/corpus_manifest.json").read_text())["papers"]
+    manifest = [p for p in papers if p["venue"] not in {"OSDI","NSDI"}]
+    systems = [p for p in papers if p["venue"] in {"OSDI","NSDI"}]
+    assert len(papers) == 171 and len(systems) == 22
+    with (ROOT / "data/ref_semantic_systems.csv").open() as stream:
+        assert [r["id"] for r in csv.DictReader(stream)] == [p["id"] for p in systems]
+    assert len(manifest) == 149 and all(p["venue"] not in {"OSDI","NSDI"} for p in manifest)
+    with (ROOT / "data/ref_papers_metrics.csv").open() as stream:
+        assert [r["id"] for r in csv.DictReader(stream)] == [p["id"] for p in manifest]
+    with (ROOT / "data/ref_semantic_metrics.csv").open() as stream:
+        assert [r["id"] for r in csv.DictReader(stream)] == [p["id"] for p in manifest]
+    for statuses, errors, expected, strict, polish in [
+        ([GOOD], [], GOOD, 0, 0), ([IMPROVE, GOOD], [], IMPROVE, 0, 1),
+        ([IMPROVE, REVISION], [], REVISION, 1, 1), ([], ["missing"], INCOMPLETE, 2, 2)
+    ]:
+        v = verdict([dict(status=s) for s in statuses], errors)
+        assert (v["status"], v["exit_code_strict"], v["exit_code_polish"]) == (expected, strict, polish)
+    pdf = ROOT / "data/corpus_pdfs/acl_2022_acl_long_110.pdf"
+    if pdf.exists():
+        with tempfile.TemporaryDirectory() as td:
+            md, out = Path(td) / "paper.md", Path(td) / "paper.json"
+            cmd = [sys.executable, "-m", "paper_lint.cli", str(pdf), "--out", str(md), "--json", str(out)]
+            subprocess.run(cmd + ["--strict"], cwd=ROOT, check=True, timeout=90)
+            data = json.loads(out.read_text())
+            assert_flat(data)
+            assert 40 <= len(data["checks"]) <= 55 and data["verdict"]["status"] == IMPROVE
+            assert data["paper"]["sha256"] == hashlib.sha256(pdf.read_bytes()).hexdigest()
+            assert "Layer" not in md.read_text() and "**Good**" not in md.read_text()
+            checks = {x["id"]:x for x in data["checks"]}
+            assert checks["FG.shadow_gradient"]["status"] in {GOOD, IMPROVE}
+            assert "ACL P" in checks["FG.font_size"]["value_and_range"]
+            assert "Figure" in checks["FG.font_size"]["where"] and data["raw_metrics"]["figure_fonts"]
+            assert "naming_two_word_share" in checks and "bits" in checks["naming_rarest_labels"]["where"]
+            assert "p." in checks["local_phrase_burst"]["where"]
+            assert not any(x["blocks_gate"] for x in checks.values())
+            run = subprocess.run(cmd + ["--polish","--all","--compare-prev",str(out)], cwd=ROOT, timeout=90)
+            assert run.returncode == 1
+            assert "P15–P85" in md.read_text() and "**Good**" in md.read_text()
+            result = json.loads(out.read_text())
+            assert result["diff_prev"]["metrics"] == {}
+            assert all(x["blocks_gate"] == (x["status"] != GOOD) for x in result["checks"])
+
+
+def test_v13_pdf_localization():
+    import pymupdf as pm
+    from paper_lint.figure_lint.profile import effects
+    from paper_lint.local import phrase_bursts, naming_stats, measure_labels
+    from paper_lint.pdf_parser import FigureRegion, TableItem
+    from types import SimpleNamespace
+
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "paper.pdf"
+        with pm.open() as doc:
+            page = doc.new_page()
+            page.insert_text((30,40),"Sample")
+            resources = int(doc.xref_get_key(page.xref, "Resources")[1].split()[0])
+            doc.xref_set_key(resources, "Shading", "<< /G << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 200 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 1 1] /N 1 >> /Extend [true true] >> >>")
+            doc.update_stream(page.get_contents()[0], b"q 10 650 150 100 re W n /G sh Q")
+            page.draw_rect((202,92,302,132), fill=(0,0,0), fill_opacity=.4)
+            page.draw_rect((200,90,300,130), fill=(1,1,1))
+            page.insert_text((210,105),"Encoder",fontsize=8)
+            page.insert_text((210,118),"Tiny",fontsize=4)
+            doc.save(path)
+        with pm.open(path) as doc:
+            page = doc[0]
+            paths = page.get_drawings()
+            assert effects(page, pm.Rect(0,70,170,210), paths) == ["gradient"]
+            assert effects(page, pm.Rect(180,70,320,210), paths) == ["offset shadow"]
+            assert not effects(page, pm.Rect(350,70,450,210), paths)
+        para = SimpleNamespace(zone="main_core", section="Setup", page_start=1, page_end=2,
+                               leadin_text="First step", inline_bold_phrases=["First step"],
+                               italic_phrases=["Another term"], text="", line_pages=[1]*4+[2]*3,
+                               line_texts=["We also compare Smith et al. (In the year, 2021)."]*7)
+        paper = SimpleNamespace(path=path, body_size=10, paragraphs=[para],
+                                sections=[dict(title="1 Setup", zone="main_core", page=1)],
+                                tables=[TableItem(1,"main_core",2,2,4,2,(0,0,1,1),"2",row_labels=["Our model"])],
+                                figure_regions=[FigureRegion(1,"main_core","3",2,0,[],(180,70,320,210))])
+        labels, fonts = measure_labels(paper)
+        assert set(labels) == {"setup","first step","another term","our model","encoder","tiny"}
+        assert fonts[0]["ratio"] == .8 and fonts[0]["text"] == "Tiny" and fonts[0]["minimum"] == 4
+        assert [x[:3] for x in phrase_bursts(paper)] == [(1,"we also",4)]
+        para.line_texts = ["For example, one observation is useful. In Section 3 we compare approaches."] * 7
+        assert [x[:3] for x in phrase_bursts(paper)] == [(1,"for example",4)]
+        own = {w:1 for k in labels for w in k.split()}
+        share, scores = naming_stats(labels, dict(own, encoder=10), True)
+        assert share == 50 and scores == naming_stats(labels, {"encoder":9}, False)[1]
+        assert "Encoder" in scores[-1][1]
+
+
+def semantic_regressions():
+    from paper_lint.semantic_lint.model import nlp, selected_sentences, measure
+    from paper_lint.semantic_lint.captions import caption_hits
+    from paper_lint.pdf_parser import CaptionItem
+    from types import SimpleNamespace
+
+    sentences = [f"We compare the data from all {i} models on this task." for i in range(410)]
+    assert selected_sentences(sentences[:400]) == set(range(400))
+    def chosen(ss):
+        return {ss[i] for i in selected_sentences(ss)}
+    assert len(chosen(sentences)) == 400 and chosen(sentences) == chosen(sentences[::-1])
+    paras = [("Method", 1, sentences[:82], " ".join(sentences[:82]))]
+    first = measure(paras)
+    assert first == measure(paras) and first[0]["scibert_all_verb_surp_p90"] > 0
+    caps = [CaptionItem(kind, "4", "main_core", 2, "Startup rule-following pilot.", (1,1,2,2))
+            for kind in ("figure","table")]
+    assert caption_hits(SimpleNamespace(captions=caps), nlp) == [
+        f"{kind} 4 p.2 “Startup rule-following pilot”" for kind in ("Figure","Table")]
 
 
 if __name__ == "__main__":
+    test_v13_tail_policy()
+    test_v13_corpus_and_checks()
+    test_v13_pdf_localization()
+    if "--semantic" in sys.argv:
+        semantic_regressions()
     test_v12_diagnostic_scope()
     test_v12_joint_gate()
     test_v12_layout_and_figure_diagnostics()

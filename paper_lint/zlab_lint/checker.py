@@ -242,9 +242,9 @@ def run_zlab_checks(
                 search=last_tail, location=f"p.{end_pg}", source_loc=_loc_q(last_tail),
             )
 
-    max_lines = 14 if parsed.is_two_col else 8
+    max_lines = 24 if parsed.is_two_col else 12
     short_paras = [p for p in parsed.paragraphs if p.zone == "main_core" and not p.is_list_item and p.n_lines < 3]
-    long_paras = [p for p in parsed.paragraphs if p.zone == "main_core" and not p.is_list_item and p.n_lines > max_lines + 4]
+    long_paras = [p for p in parsed.paragraphs if p.zone == "main_core" and not p.is_list_item and p.n_lines > max_lines]
     for p in short_paras:
         _add(
             findings, "S.2", "Structure", "WARN",
@@ -254,7 +254,7 @@ def run_zlab_checks(
     for p in long_paras:
         _add(
             findings, "S.2", "Structure", "WARN",
-            f"Very long paragraph ({p.n_lines} lines > {max_lines}+4 in {'2-col' if parsed.is_two_col else '1-col'}); split into single-point paragraphs (S.1/S.2).",
+            f"Very long paragraph ({p.n_lines} lines > {max_lines} in {'2-col' if parsed.is_two_col else '1-col'}); split into single-point paragraphs (S.1/S.2).",
             search=p.text[:90], location=f"p.{p.page_start} ({p.section})", source_loc=_loc_q(p.text[:90]),
         )
 
