@@ -67,11 +67,12 @@ def read_reference(scope, count):
 
 
 def run(paper, scope, refs):
-    from .model import measure, paragraphs, nlp
+    from .model import measure, paragraphs, nlp, verb_evidence
     from .captions import caption_hits
 
     paras = paragraphs(paper)
     metrics, verbs = measure(paras)
+    examples = verb_evidence(metrics, verbs)
     pairs, index = retrieval(paras)
     rows = []
     for k, v in metrics.items():
@@ -89,14 +90,16 @@ def run(paper, scope, refs):
                 slice=scope,
                 criterion="Outside P5–P95, advisory only",
                 why=WHY[k],
-                localization="Main body, see ranked sentences",
+                examples=examples[k],
+                localization="Main body",
             )
         )
     return dict(
         status="OK",
         comparisons=rows,
         missing=[k for k, v in metrics.items() if v is None],
-        surprising=verbs,
+        surprising=sorted((v for v in verbs if "surp" in v and v["subject"]),
+                          key=lambda v: -v["surp"])[:10],
         caption_hits=caption_hits(paper, nlp),
         retrieval_only=dict(pairs=pairs, shared_heads=index),
     )

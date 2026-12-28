@@ -437,7 +437,7 @@ def lint_one_figure_pdf(
     try:
         img = render(page, page.rect, scale, tmp_png)
         f.update(pixel_features(img))
-        contrast_res = check_rendered_text_contrast(page, img, contrast_spans, scale, min_ratio=3.0)
+        contrast_res = check_rendered_text_contrast(page, img, contrast_spans, scale, min_ratio=4.5)
         # Count all low-contrast characters before truncating diagnostic examples.
         f["text_chars"] -= contrast_res["n_low_chars"]
     finally:
@@ -591,7 +591,7 @@ def lint_one_figure_pdf(
         zlab_fig_flags.append({
             "rule": "FG.contrast",
             "severity": "WARN",
-            "message": f"Low-contrast figure text (<3.0:1 WCAG luminance on rendered pixels; {contrast_res['n_low_contrast']}/{contrast_res['n_measurable']} measurable spans): {lc_str}. Darken text or background for legibility.",
+            "message": f"Low-contrast figure text (<4.5:1 on rendered pixels, {contrast_res['n_low_contrast']}/{contrast_res['n_measurable']} measurable spans): {lc_str}. Darken text or background for legibility.",
         })
     # Calibrated on 469 pre-2022 figures (P90=0, P95=1): dashboard/Notion-style colored left accent bars in diagrams
     n_card_bars = int(f.get("n_card_accent_bars", 0))
@@ -618,6 +618,7 @@ def lint_one_figure_pdf(
         "dot_abbrs": dot_abbrs,
         "n_interior_num_labels": n_int_nums,
         "interior_num_labels_per_in2": int_num_dens,
+        "n_measurable_labels": contrast_res["n_measurable"],
         "n_low_contrast_labels": contrast_res["n_low_contrast"],
         "low_contrast_labels": contrast_res["low_contrast_labels"],
         "n_card_accent_bars": n_card_bars,

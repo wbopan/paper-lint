@@ -123,7 +123,39 @@ def measure(paras):
         ),
         spacy_inanim_trans_pct=mean([100 * x["trans"] for x in nouns]),
     )
-    return metrics, [x for x in scored if x["subject"]][:10]
+    return metrics, verbs
+
+
+def verb_evidence(metrics, verbs):
+    """Select witnesses from each measurement's own population before truncation."""
+    scored = sorted((v for v in verbs if "surp" in v), key=lambda v: -v["surp"])
+
+    def two(items):
+        found = {}
+        for item in items:
+            found.setdefault(item["s"], item)
+            if len(found) == 2:
+                break
+        return list(found.values())
+
+    # Show a repeated lemma within a MATTR window, or distinct verbs if none repeats.
+    recent = {}
+    variety = two(verbs)
+    for i, v in enumerate(verbs):
+        j = recent.get(v["lemma"])
+        if j is not None and i - j < 50 and verbs[j]["s"] != v["s"]:
+            variety = [verbs[j], v]
+            break
+        recent[v["lemma"]] = i
+    p90 = metrics["scibert_all_verb_surp_p90"]
+    return {
+        "scibert_all_verb_surp_p90": two(sorted(
+            (v for v in scored if v["surp"] >= p90), key=lambda v: v["surp"])),
+        "scibert_all_verb_hi8_pct": two(v for v in scored if v["surp"] > 8),
+        "scibert_inanim_verb_surp_mean": two(v for v in scored if v["inanim"]),
+        "spacy_verb_mattr50": variety,
+        "spacy_inanim_trans_pct": two(v for v in verbs if v["inanim"] and v["trans"]),
+    }
 
 
 def clean(s):

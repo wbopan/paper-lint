@@ -19,12 +19,10 @@ from .stats import (
     strip_citations_for_num_count,
 )
 from .reference import (
-    ORTHOGONAL_FAMILIES,
     compare_against_reference,
     compute_bigram_novelty,
     compute_core_term_variants,
     compute_corpus_lexical_rarity,
-    evaluate_orthogonal_families,
 )
 from .word_lm import (
     build_word_lm_data,
@@ -38,7 +36,6 @@ __all__ = [
     "CODE_IDENT_RE",
     "DEFENSIVE_HEDGE_RE",
     "METRIC_SPECS",
-    "ORTHOGONAL_FAMILIES",
     "SPELLED_NUM_RE",
     "STANDARD_ACRONYMS",
     "STAT_CLUTTER_RE",
@@ -53,7 +50,6 @@ __all__ = [
     "compute_echo_delta_pct",
     "count_data_numbers",
     "count_sentence_concepts",
-    "evaluate_orthogonal_families",
     "extract_text_metrics",
     "find_acronyms_and_definitions",
     "find_modifier_stacks",

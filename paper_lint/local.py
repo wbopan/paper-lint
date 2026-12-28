@@ -109,10 +109,11 @@ def phrase_bursts(paper):
                 for page, lines in groupby(zip(p.line_pages, p.line_texts), key=lambda pair: pair[0])
             ]
         for page, text in chunks:
-            text = re.sub(r"\[[^\]]*\]|\([^()]*\b(?:19|20)\d\d[^()]*\)", " … ", text)
+            original = text
+            text = re.sub(r"\[[^\]]*\]|\([^()]*\b(?:19|20)\d\d[^()]*\)", lambda m: "…" * len(m[0]), text)
             text = re.sub(
                 r"(?i)\b(?:in|see|from|of|to|as shown in)\s+(?:sections?|sec\.|figures?|fig\.|tables?|appendix)\s+\w+",
-                " … ",
+                lambda m: "…" * len(m[0]),
                 text,
             )
             words = list(re.finditer(r"\b[A-Za-z]+\b", text))
@@ -134,16 +135,28 @@ def phrase_bursts(paper):
                     if word[0].isupper() or (not word[0].islower() and not opener):
                         continue
                     phrase = " ".join(text[a:b].lower().split())
-                    hits[page, phrase].append(text[max(0, a - 24) : b + 28])
+                    hits[page, phrase].append((original, a))
+
+    def examples(matches):
+        quotes = []
+        for text, start in matches:
+            bounds = [0, *(m.end() for m in re.finditer(r"(?<=[.!?])\s+(?=[A-Z])", text)), len(text)]
+            quote = next(text[i:j].strip() for i, j in zip(bounds, bounds[1:]) if i <= start < j)
+            if quote not in quotes:
+                quotes.append(quote)
+            if len(quotes) == 2:
+                break
+        return quotes
+
     return [
-        (page, phrase, len(examples), examples[:2])
-        for (page, phrase), examples in hits.items()
-        if len(examples) >= 4
+        (page, phrase, len(samples), examples(samples))
+        for (page, phrase), samples in hits.items()
+        if len(samples) >= 4
         and not any(
             page == pg
             and len(other.split()) == 3
             and phrase in (" ".join(other.split()[:2]), " ".join(other.split()[1:]))
-            and len(examples) == len(rest)
+            and len(samples) == len(rest)
             for (pg, other), rest in hits.items()
         )
     ]

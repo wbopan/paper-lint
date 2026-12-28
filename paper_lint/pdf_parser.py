@@ -164,6 +164,7 @@ class CaptionItem:
     page: int
     text: str
     bbox: tuple[float, float, float, float]
+    semantic_text: str = ""
 
 
 @dataclasses.dataclass
@@ -631,6 +632,23 @@ def extract_clean_lines(
     return merged
 
 
+def _caption_line(spans):
+    """Keep contiguous small caps together without joining adjacent acronyms."""
+    parts = []
+    for i, span in enumerate(spans):
+        text = span["text"]
+        if i:
+            prev = spans[i - 1]
+            large, small = sorted((prev["size"], span["size"]), reverse=True)
+            gap = span["bbox"][0] - prev["bbox"][2]
+            if (0.65 * large <= small <= 0.92 * large and abs(gap) <= 0.12 * large
+                    and re.search(r"[A-Z]$", prev["text"]) and re.match(r"[A-Z]", text)):
+                parts[-1] += text.strip()
+                continue
+        parts.append(text.strip())
+    return " ".join(parts)
+
+
 def find_table_and_figure_regions(
     page: pymupdf.Page,
     body_sz: float,
@@ -666,6 +684,7 @@ def find_table_and_figure_regions(
     blocks_info = []
     for b in text_blocks:
         lines_txt = []
+        span_lines = []
         x0, y0, x1, y1 = 1e9, 1e9, -1e9, -1e9
         sz_c = collections.Counter()
         bold_ch = 0
@@ -678,6 +697,7 @@ def find_table_and_figure_regions(
                 continue
             lt = " ".join(s["text"].strip() for s in ks)
             lines_txt.append(lt)
+            span_lines.append(ks)
             for s in ks:
                 x0 = min(x0, s["bbox"][0]); y0 = min(y0, s["bbox"][1])
                 x1 = max(x1, s["bbox"][2]); y1 = max(y1, s["bbox"][3])
@@ -698,6 +718,7 @@ def find_table_and_figure_regions(
         blocks_info.append({
             "rect": pymupdf.Rect(x0, y0, x1, y1),
             "text": txt,
+            "span_lines": span_lines,
             "first_line": lines_txt[0].strip(),
             "size": dom_sz,
             "bold": bold_ch >= 0.7 * max(1, tot_ch),
@@ -781,6 +802,7 @@ def find_table_and_figure_regions(
         num = m.group(2)
         cap = CaptionItem(
             kind=kind, num=num, zone="main_core", page=page.number + 1,
+            semantic_text=" ".join(_caption_line(line) for line in bi["span_lines"]),
             text=bi["text"], bbox=(bi["rect"].x0, bi["rect"].y0, bi["rect"].x1, bi["rect"].y1),
         )
         captions.append(cap)

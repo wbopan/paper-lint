@@ -4,7 +4,7 @@ Upgrades over v0.3.0:
   - Multi-file LaTeX support via `TexProject` (\\input / \\include / \\subfile + \\graphicspath + multi-bib).
   - Exact `file.tex:line` source locations on both TeX and PDF findings.
   - TeX<->PDF freshness & consistency verification (`IN.stale_pdf`, `IN.tex_pdf_mismatch`, `IN.unresolved_input`).
-  - Pre-2022 calibrated `C.3` reference threshold (<20 FAIL, 20-34 WARN, >=35 PASS) and cited-only BibTeX audit.
+  - Bibliography coverage checks and cited-only BibTeX audit.
   - Sentence-local `L.5` check, `longtable` / `[t]` support in `FG.1`, true `end_col` & `main_core_end_page_lines`.
   - Clean Appendix policy: format/grammar checks only (no length, sparse-page, or density penalties on Appendix).
 """
@@ -99,6 +99,8 @@ def _add(
     search: str = "",
     location: str = "",
     source_loc: str = "",
+    zone: str = "",
+    confirmed: bool = False,
 ) -> None:
     loc_full = location
     if source_loc and source_loc not in location:
@@ -111,7 +113,13 @@ def _add(
         "search": search[:160],
         "location": loc_full,
         "source_loc": source_loc,
+        "confirmed": confirmed,
     })
+    if zone:
+        appendix = zone == "appendix"
+        findings[-1].update(zone=zone, raw_severity=severity,
+                            severity="INFO" if appendix else severity,
+                            blocks_gate=False)
 
 
 def run_zlab_checks(
@@ -160,7 +168,7 @@ def run_zlab_checks(
             _add(
                 findings, iss["rule"], iss["category"], iss["severity"], iss["message"],
                 search=iss.get("search", ""), location=iss.get("location", ""),
-                source_loc=iss.get("location", ""),
+                source_loc=iss.get("location", ""), confirmed=iss["rule"] in {"AP.4", "C.7", "IN.compile"},
             )
         # Guard against hidden white-text prose injection (\textcolor{white}{...} / \color{white}) in main TeX
         white_txt_words = 0
@@ -230,7 +238,7 @@ def run_zlab_checks(
         last_tail = end_pg_paras[-1].last_line_text if end_pg_paras else f"page {end_pg}"
         if end_pg >= 9 and 1 <= end_pg_lines <= 10 and parsed.is_two_col and parsed.main_body_pages <= 9:
             _add(
-                findings, "SUB.1", "Layout/Budget", "FAIL",
+                findings, "SUB.1", "Layout/Budget", "WARN",
                 f"Main body spills onto p.{end_pg} by only ~{end_pg_lines} lines (tighten wording to land cleanly on the bottom line of p.{end_pg-1}).",
                 search=last_tail, location=f"p.{end_pg}", source_loc=_loc_q(last_tail),
             )
@@ -238,7 +246,7 @@ def run_zlab_checks(
             post_note = " before Limitations/Ethics on the same page (if exempt from page limit, moving it to the next page frees this budget)" if has_post_on_end_pg else ""
             _add(
                 findings, "SUB.1", "Layout/Budget", "WARN",
-                f"Main body ends ~{gap_l:.1f} lines above the bottom margin of p.{end_pg}{post_note} (fill cleanly to the bottom line).",
+                f"Main body ends ~{gap_l:.1f} lines above the bottom margin of p.{end_pg}{post_note}.",
                 search=last_tail, location=f"p.{end_pg}", source_loc=_loc_q(last_tail),
             )
 
@@ -579,11 +587,11 @@ def run_zlab_checks(
     # =========================================================
     # 5. CITATIONS & BIBTEX HYGIENE (C.3, C.5, C.6, C.7, C.8, C.9)
     # =========================================================
-    # Pre-2022 119-paper calibrated thresholds: P10=32, P25=39, P50=52 (short/systems papers legitimately have 20-35)
-    if parsed.n_references < 20:
+    # A low count alone cannot establish a missing source.
+    if parsed.n_references == 0:
         _add(
-            findings, "C.3", "Citations", "FAIL",
-            f"Only {parsed.n_references} references (below the 20-reference minimum).",
+            findings, "C.3", "Citations", "WARN",
+            "No bibliography entries detected.",
             search="References", location="References",
         )
     elif parsed.n_references < 35:
@@ -642,7 +650,7 @@ def run_zlab_checks(
         if bib_by_key:
             missing_bib_keys = sorted(k for k in (cited_keys_in_tex | nocite_keys_in_tex) if k not in bib_by_key)
             if missing_bib_keys:
-                _add(findings, "C.7", "Citations", "FAIL", f"{len(missing_bib_keys)} citation key(s) in TeX not found in .bib: {', '.join(missing_bib_keys[:6])}.", search=missing_bib_keys[0])
+                _add(findings, "C.7", "Citations", "FAIL", f"{len(missing_bib_keys)} citation key(s) in TeX not found in .bib: {', '.join(missing_bib_keys[:6])}.", search=missing_bib_keys[0], source_loc=_loc_q(missing_bib_keys[0]), confirmed=True)
 
             out_of_order = []
             for m in re.finditer(r"\\cite[pt]?(?:\[[^\]]*\])*\{([^}]+)\}", tex_nc):
@@ -814,6 +822,11 @@ def run_zlab_checks(
         doc_start_ref = tex_ref_scan.find(r"\begin{document}")
         body_for_labels = tex_ref_scan[doc_start_ref:] if doc_start_ref != -1 else tex_ref_scan
         label_counts: collections.Counter = collections.Counter()
+
+        def float_zone(offset: int) -> str:
+            return "appendix" if 0 <= app_idx <= offset else "main"
+
+        label_offsets: dict[str, int] = {}
         labels: set[str] = set()
         for lm in re.finditer(r"\\label\s*\{([^}]+)\}", tex_ref_scan):
             if _in_ref_def(lm.start()):
@@ -821,9 +834,14 @@ def run_zlab_checks(
             lk = lm.group(1).strip()
             if lk and "#" not in lk and "\\" not in lk:
                 labels.add(lk)
+                label_offsets.setdefault(lk, lm.start())
                 if doc_start_ref == -1 or lm.start() >= doc_start_ref:
                     label_counts[lk] += 1
-        labels |= {x.strip() for x in re.findall(r"\blabel\s*=\s*\{([^}]+)\}", body_for_labels) if "#" not in x and "\\" not in x}
+        for lm in re.finditer(r"\blabel\s*=\s*\{([^}]+)\}", body_for_labels):
+            lk = lm.group(1).strip()
+            if lk and "#" not in lk and "\\" not in lk:
+                labels.add(lk)
+                label_offsets.setdefault(lk, max(0, doc_start_ref) + lm.start())
 
         ref_names: set[str] = set()
         ref_first_off: dict[str, int] = {}
@@ -886,7 +904,12 @@ def run_zlab_checks(
         # =========================================================
         # 7. FIGURE & TABLE GUIDE DETERMINISTIC CHECKS (FG.1 - FG.9)
         # =========================================================
-        tab_vlines = []
+        def float_issue(rule, message, search, offset):
+            zone = float_zone(offset)
+            _add(findings, rule, "Figure/Table", "FAIL", message, search=search,
+                 location="Appendix" if zone == "appendix" else "Main body",
+                 source_loc=_loc_off(offset), zone=zone)
+
         for m in re.finditer(r"\\begin\{(tabular\*?|tabularx|tabulary|longtable)\}", tex_nc):
             env_name = m.group(1)
             pos = m.end()
@@ -913,12 +936,11 @@ def run_zlab_checks(
             if pos < len(tex_nc) and tex_nc[pos] == "{":
                 colspec, _ = _extract_braced_from(tex_nc, pos)
                 if "|" in colspec:
-                    zone_lbl = "Appendix" if (app_idx != -1 and m.start() > app_idx) else "Main body"
-                    tab_vlines.append((zone_lbl, colspec, f"\\begin{{{env_name}}}{{{colspec}}}", m.start()))
-        for z_lbl, cs, srch, off in tab_vlines:
-            _add(findings, "FG.1", "Figure/Table", "FAIL", f"Vertical line '|' in table column spec '{cs}' (zlab Figure Guide: remove all vertical lines in tables).", search=srch[:90], location=z_lbl, source_loc=_loc_off(off))
+                    float_issue("FG.1", f"Vertical line '|' in table column spec '{colspec}' (zlab Figure Guide: remove all vertical lines in tables).",
+                                m.group(0), m.start())
         for m in re.finditer(r"\\multicolumn\{\d+\}\{([^}]*\|[^}]*)\}", tex_nc):
-            _add(findings, "FG.1", "Figure/Table", "FAIL", f"Vertical line '|' in \\multicolumn spec '{m.group(1)}' (zlab Figure Guide: remove all vertical lines).", search=m.group(0), source_loc=_loc_off(m.start()))
+            float_issue("FG.1", f"Vertical line '|' in \\multicolumn spec '{m.group(1)}' (zlab Figure Guide: remove all vertical lines).",
+                        m.group(0), m.start())
 
         # FG.2: only inspect active main-body calls (strictly AFTER \begin{document} and outside macro definitions,
         # so preamble macros invoked only in \appendix are never falsely flagged as main-body rasters!)
@@ -930,12 +952,12 @@ def run_zlab_checks(
             _add(findings, "FG.2", "Figure/Table", "FAIL", f"Main-body raster image '{m.group(1)}' included instead of vector PDF (zlab Figure Guide: export plots/diagrams as PDF).", search=m.group(0), source_loc=_loc_off(abs_off))
 
         fig_tab_labels = {l for l in labels if l.startswith(("fig:", "tab:", "lst:"))}
-        unref = sorted(fig_tab_labels - ref_names)
-        if unref:
-            _add(findings, "FG.3", "Figure/Table", "FAIL", f"Unreferenced figure/table label(s): {', '.join(unref)}.", search=f"\\label{{{unref[0]}}}")
+        for label in sorted(fig_tab_labels - ref_names):
+            float_issue("FG.3", f"Unreferenced figure/table label '{label}'.",
+                        f"\\label{{{label}}}", label_offsets[label])
 
     # PDF-level fallback check for rendered unresolved "Section ??" / "Eq. (??)" / "in ??" (e.g. broken \autoref, even without .log!)
-    if not any(f["rule"] == "AP.4" for f in findings):
+    if not any(f["rule"] == "AP.4" and f.get("confirmed") for f in findings):
         for p in parsed.paragraphs:
             if p.zone not in ("abstract", "main_core"):
                 continue
@@ -948,7 +970,7 @@ def run_zlab_checks(
                 _add(
                     findings, "AP.4", "Integrity", "FAIL",
                     f"Rendered PDF contains unresolved LaTeX reference '{qm.group(0)}'.",
-                    search=qm.group(0), location=f"p.{p.page_start} ({p.section})", source_loc=_loc_q(qm.group(0)),
+                    confirmed=True, search=qm.group(0), location=f"p.{p.page_start} ({p.section})", source_loc=_loc_q(qm.group(0)),
                 )
                 break
 

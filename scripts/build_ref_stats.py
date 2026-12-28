@@ -2,7 +2,7 @@
 """Rebuild bundled 2020-2023 baselines (ref_stats.json, ref_vocab.json, ref_bigrams.json.gz)
 and data/ref_papers_metrics.csv from 2020-2023 Oral/Spotlight/Award PDFs.
 
-Prints full LOO 8-family orthogonal pass-gate calibration across all valid 2020-2023 papers.
+Includes per-phrase document counts for page-local repetitions.
 
 Usage:
   python scripts/build_ref_stats.py --rebuild
@@ -34,17 +34,16 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from paper_lint.writing_lint.reference import (
-    BASELINE_FILES, MIN_REFERENCE_PAPERS, add_corpus_metrics, joint_gate, load_baseline, pdf_digest,
+    BASELINE_FILES, MIN_REFERENCE_PAPERS, add_corpus_metrics, load_baseline, pdf_digest,
 )
 from paper_lint.corpus import slices as venue_slices
-from paper_lint.local import measure_labels
+from paper_lint.local import measure_labels, phrase_bursts
 from paper_lint.layout import measure_layout
 from paper_lint.pdf_parser import parse_paper_pdf
 from paper_lint.writing_lint import (
     METRIC_SPECS,
     build_word_lm_data,
     compare_against_reference,
-    evaluate_orthogonal_families,
     extract_text_metrics,
     save_word_lm,
 )
@@ -73,6 +72,7 @@ def _parse_one(item: dict[str, Any]) -> dict[str, Any]:
         res = extract_text_metrics(parsed)
         labels, fonts = measure_labels(parsed)
         layout = measure_layout(parsed, res["metrics"]["main_words"])
+        phrases = sorted({hit[1] for hit in phrase_bursts(parsed)})
         signal.alarm(0)
         m = res["metrics"]
         ev = res["evidence"]
@@ -95,6 +95,7 @@ def _parse_one(item: dict[str, Any]) -> dict[str, Any]:
             "ok": reason is None,
             "drop_reason": reason,
             "warnings": parsed.parse_warnings,
+            "phrases": phrases,
             "metrics": m, "layout": layout, "labels": labels, "fonts": fonts,
             "lower_word_counts": ev["lower_word_counts"],
             "content_bigram_counts": ev["content_bigram_counts"],
@@ -226,6 +227,7 @@ def rebuild(stage: Path) -> None:
         raise ValueError("Missing naming slots")
     local = {
         "name_counts": dict(naming),
+        "phrase_papers": dict(collections.Counter(p for r in valid for p in r["phrases"])),
         "two_word_share": sorted(100 * sum(len(k.split()) == 2 for k in r["labels"]) / len(r["labels"]) for r in valid),
         "venues": {r["digest"]: r["venue"] for r in valid},
         "font_ratios": {
@@ -263,46 +265,6 @@ def rebuild(stage: Path) -> None:
         pools["distance"].extend(f["distance"] for f in floats if f["distance"] is not None)
     ref_stats["layout"] = {k: sorted(v) for k, v in pools.items()}
 
-    # 4. Strict Leave-One-Out calibration of the 8-Family Orthogonal Pass Gate (excludes paper i from quantiles!)
-    loo_fam_fails = []
-    loo_extremes = []
-    per_fam_fail_counts: collections.Counter[str] = collections.Counter()
-    for i, r in enumerate(valid):
-        others = [x for j, x in enumerate(valid) if j != i]
-        loo_ref = {"all": compute_group_quantiles(others)}
-        cmps = compare_against_reference(r["metrics"], loo_ref, "all")
-        fam = evaluate_orthogonal_families(cmps)
-        loo_fam_fails.append(fam["n_families_fail"])
-        loo_extremes.append(fam["n_extreme_total"])
-        for fm in fam["families"]:
-            if fm["status"] == "FAIL":
-                per_fam_fail_counts[fm["id"]] += 1
-    arr_ff = np.array(loo_fam_fails)
-    arr_ext = np.array(loo_extremes)
-    # Use the empirical P90 subject to the editorial requirement to reject
-    # ten or more extreme metrics. Report the loss in coverage explicitly.
-    cap = min(9, math.floor(np.percentile(arr_ext, 90)))
-    joint = (arr_ff <= 2) & (arr_ext <= cap)
-    gate_calib = {
-        "max_extreme_outliers": cap,
-        "extreme_quantiles": {f"p{q}": float(np.percentile(arr_ext, q)) for q in (50, 75, 90, 95, 100)},
-        "extreme_hist": dict(sorted(collections.Counter(loo_extremes).items())),
-        "joint_pass_by_cap": {str(k): int(((arr_ff <= 2) & (arr_ext <= k)).sum())
-                              for k in range(max(loo_extremes) + 1)},
-        "joint_pass_count": int(joint.sum()),
-        "joint_pass_rate_pct": round(100 * float(joint.mean()), 2),
-        "n_papers": len(valid),
-        "p50_families_fail": round(float(np.percentile(arr_ff, 50)), 2),
-        "p75_families_fail": round(float(np.percentile(arr_ff, 75)), 2),
-        "p90_families_fail": round(float(np.percentile(arr_ff, 90)), 2),
-        "p95_families_fail": round(float(np.percentile(arr_ff, 95)), 2),
-        "max_families_fail": int(arr_ff.max()),
-        "pass_rate_le2_families_fail_pct": round(float((arr_ff <= 2).mean() * 100.0), 1),
-        "pass_rate_le3_families_fail_pct": round(float((arr_ff <= 3).mean() * 100.0), 1),
-        "hist": dict(sorted(collections.Counter(loo_fam_fails).items())),
-        "per_family_fail_rate_pct": {k: round(v / len(valid) * 100.0, 1) for k, v in sorted(per_fam_fail_counts.items())},
-    }
-    ref_stats["meta"]["orthogonal_gate_calibration"] = gate_calib
     payload_str = json.dumps(ref_stats, indent=2, ensure_ascii=False)
     ref_stats["meta"]["sha256_prefix"] = hashlib.sha256(payload_str.encode("utf-8")).hexdigest()[:12]
     (stage / "ref_stats.json").write_text(json.dumps(ref_stats, indent=2, ensure_ascii=False))
@@ -319,7 +281,6 @@ def rebuild(stage: Path) -> None:
     pd.DataFrame(flat_rows).to_csv(stage / REF_CSV_PATH.name, index=False)
 
     print("Slice counts:", ref_stats["meta"]["slice_counts"])
-    print("8-Family Gate Calibration (2020-2023):", gate_calib)
 
     stats, *_ = load_baseline(stage)
     csv_rows = pd.read_csv(stage / REF_CSV_PATH.name)
@@ -401,12 +362,8 @@ def main() -> None:
             cmps = compare_against_reference(em["metrics"], ref_stats, "all")
             if not cmps:
                 raise ValueError("No comparable writing metrics")
-            fam = evaluate_orthogonal_families(cmps)
-            gate = joint_gate(fam, ref_stats)
-            cap, passed = gate["max_extreme_outliers"], gate["joint_pass"]
-            n_f = sum(1 for c in cmps if c["status"] == "FAIL")
-            n_w = sum(1 for c in cmps if c["status"] == "WARN")
-            print(f"  [{name}] raw={n_f}F/{n_w}W extreme={fam['n_extreme_total']}/{cap} joint_pass={passed} | orthogonal_families={fam['n_families_fail']}/{fam['n_families_total']} FAIL, {fam['n_families_warn']} WARN | failing={[f['id'] for f in fam['families'] if f['status']=='FAIL']}")
+            for row in cmps:
+                print(f"  [{name}] {row['key']} {row['value']:g} (P{row['percentile']:.1f})")
 
 
 if __name__ == "__main__":

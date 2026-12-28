@@ -1,4 +1,4 @@
-"""Render the unified list, with only actionable items shown by default."""
+"""Render the unified list, including measured checks within range."""
 
 from __future__ import annotations
 
@@ -8,7 +8,10 @@ import re
 from pathlib import Path
 from typing import Any
 
-GUIDANCE = "Use these diagnostics to improve clarity, visual quality and the natural flow of a 2020–2023 top-conference paper. Never pad text, delete words mechanically or split sentences to change variance just to pass. If a warning does not fit the paper, tell the user which one and why, and leave the passage intact."
+GUIDANCE = (
+    "Use these diagnostics to improve readability and presentation. "
+    "Avoid edits made only to change a number, and tell the user when a warning does not fit the paper."
+)
 
 _CTRL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
@@ -33,44 +36,29 @@ def sanitize_for_json(obj: Any) -> Any:
 
 
 def render_markdown_report(result, show_all=False):
-    from .checks import GOOD, IMPROVE, REVISION
-
-    paper, coverage, verdict = result["paper"], result["coverage"], result["verdict"]
-    counts = verdict["counts"]
+    coverage, counts = result["coverage"], result["summary"]
     lines = [
-        "> " + result["guidance"],
-        "",
-        f"# {paper['name']}",
-        "",
-        f"Verdict: **{verdict['status']}** · {counts[REVISION]} Needs Revision · {counts[IMPROVE]} Can Be Improved",
-        "",
-        f"Baseline {coverage['slice']} (n={coverage['slice_n']}) · {coverage['source_mode']}",
-        "",
-        f"PDF SHA256 `{paper['sha256']}`",
+        "> " + result["guidance"], "",
+        f"# {result['paper']['name']}", "",
+        f"Baseline {coverage['slice']} (n={coverage['slice_n']}) · "
+        f"**{counts['high']} High Priority** · **{counts['mid']} Mid Priority** · **{counts['good']} Good**",
     ]
+    for message in result["errors"] + coverage.get("notes", []):
+        lines += ["", message]
     if coverage.get("pillars_skipped"):
         lines += ["", "Skipped " + ", ".join(coverage["pillars_skipped"])]
-    for message in verdict["errors"] + coverage.get("notes", []):
-        lines += ["", message]
-    if result.get("diff_prev"):
-        d = result["diff_prev"]
-        lines += [
-            "",
-            f"Previous **{d['previous']}** · Needs Revision {d['revision_delta']:+d} · Can Be Improved {d['improve_delta']:+d}",
-        ]
+    if result.get("diff_prev", {}).get("counts"):
+        delta = result["diff_prev"]["counts"]
+        lines += ["", f"Change · High {delta['high']:+d} · Mid {delta['mid']:+d} · Good {delta['good']:+d}"]
     lines += ["", "## Checks", ""]
     for row in result["checks"]:
-        if not show_all and row["status"] == GOOD:
-            continue
         lines += [
-            f"- **{row['status']}** · {row['title']} (`{row['id']}`)  ",
-            "  " + row["value_and_range"] + "  ",
-            "  " + row["why"] + "  ",
-            "  " + row["where"].replace("\n", " "),
+            f"- **{row['title']}** (`{row['id']}`) · {row['priority']} · **{row['status']}**  ",
+            "  Result: " + row["value_and_range"] + " · " + row["where"].replace("\n", " ") + "  ",
+            "  Criterion: " + row["criterion"] + "  ",
+            "  Why & Suggestion: " + row["why"] + " " + row["suggestion"],
             "",
         ]
-    if verdict["status"] == GOOD and not show_all:
-        lines += ["All evaluated checks are Good.", ""]
     return "\n".join(lines)
 
 

@@ -1128,6 +1128,7 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
     _valid_ref_nums = paper.ref_numbers if (paper.ref_numbers and len(paper.ref_numbers) >= 8) else set()
     _num_ev, _ay_ev = [], []
     out_of_range_cites = 0
+    absent_entries = []
     _num_patterns = [(_num_br_re, False)] + ([(_num_round_re, True)] if natbib_num_style == "round" else [])
     for p in main_paras:
         psec = p.section or "0"
@@ -1162,6 +1163,7 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
                         if is_oor:
                             if not _is_rnd:
                                 out_of_range_cites += 1
+                                absent_entries.append(f"p.{p.page_start} [{k_id}]")
                         else:
                             _num_ev.append((f"N:{k_id}", psec))
         for m in _ay_item_re.finditer(ptxt):
@@ -1498,7 +1500,15 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
 
     _mattr_val = round(compute_mattr(main_words, 100), 4)
     degenerate_prose_flags: list[dict[str, Any]] = []
-    if _dup_paras >= 2 and dup_para_pct >= 8.0:
+    exact_paras = collections.Counter(p.text for p in main_paras if len(p.text.split()) >= 15)
+    repeated = [p for p in main_paras if exact_paras[p.text] > 1]
+    if repeated:
+        degenerate_prose_flags.append({
+            "rule": "IN.duplicate_prose", "severity": "FAIL", "confirmed": True,
+            "message": "Repeated main-body paragraph.",
+            "location": " · ".join(f"p.{p.page_start} {p.text[:100]}" for p in repeated),
+        })
+    elif _dup_paras >= 2 and dup_para_pct >= 8.0:
         degenerate_prose_flags.append({
             "rule": "IN.duplicate_prose",
             "severity": "FAIL",
@@ -1508,6 +1518,7 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
         degenerate_prose_flags.append({
             "rule": "IN.duplicate_prose",
             "severity": "FAIL",
+            "confirmed": sum(n - 1 for n in collections.Counter(st for _, _, st, *_ in sent_meta if len(st.split()) >= 8).values()) >= 6,
             "message": f"{_dup_sents}/{len(_long_sents)} ({dup_sent_pct:.1f}%) main-body sentences (>=8w) are exact duplicates.",
         })
     elif ngram8_dup_pct >= 12.0:
@@ -1553,6 +1564,8 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
             degenerate_prose_flags.append({
                 "rule": "IN.invalid_cites",
                 "severity": "FAIL",
+                "confirmed": bool(_valid_ref_nums),
+                "location": ", ".join(dict.fromkeys(absent_entries)),
                 "message": f"{out_of_range_cites}/{tot_num_mentions} numbered in-text citations do not exist in the parsed bibliography ({paper.n_references} unique entries).",
             })
         elif out_of_range_cites >= 2:
@@ -2060,7 +2073,7 @@ METRIC_SPECS = [
     ("fig_nums_mean", "fig_table", "Mean numbers inside main figures", "fidelity"),
     ("fig_dot_abbr_mean", "fig_table", "Mean dot-abbrs ('Tok.') inside main figs", "fidelity"),
     ("table_num_echo_pct", "fig_table", "Main-table numbers echoed in prose (%)", "fidelity"),
-    ("prose_table_echo_per_1000w", "fig_table", "Prose regurgitations of table nums (/1000w)", "fidelity"),
+    ("prose_table_echo_per_1000w", "fig_table", "Table values repeated in prose (/1000w)", "fidelity"),
     ("table_metric_dims_mean", "fig_table", "Distinct metric dims mixed per table (obs.)", "info"),
     ("table_metric_entropy_mean", "fig_table", "Table metric-dim entropy (bits, obs.)", "info"),
     # D. Citations & lineage

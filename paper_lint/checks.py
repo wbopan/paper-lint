@@ -1,6 +1,5 @@
 """One reader-facing check per editing decision."""
 
-from collections import Counter
 from statistics import median
 
 import numpy as np
@@ -12,10 +11,9 @@ from .writing_lint.reference import UPPER_ONLY
 REVISION = "Needs Revision"
 IMPROVE = "Can Be Improved"
 GOOD = "Good"
-INCOMPLETE = "Incomplete"
 ORDER = (REVISION, IMPROVE, GOOD)
 
-# Show one representative per related set. The gate still sees every observation.
+# Show the strongest measured signal for each feature.
 WRITING = {
     "Abstract length": "abstract_words",
     "Numbers in the abstract": "abstract_nums_per_100w",
@@ -56,109 +54,122 @@ WRITING = {
     "Vocabulary variation": "prose_zlib_2k prose_zlib_clean_16k mattr_100",
     "Section heading length": "sec_head_words_mean",
 }
-CORE = UPPER_ONLY | {
-    "word_lm_h2",
-    "mattr_100",
-    "prose_zlib_2k",
-    "prose_zlib_clean_16k",
-    "func_word_alpha_pct",
-    "of_prep_share_pct",
-    "fw_bigram_sim_pct",
-    "para_local_coherence",
-    "echo_delta_pct",
-    "abstract_nums_per_100w",
-    "infinitive_to_per_1000w",
-    "para_words_std",
+HIGH_FEATURES = {
+    "Word predictability", "Vocabulary variation", "Unfamiliar word pairs",
+    "Connections between sentences", "Function words", "Clause structure", "Transitions",
+    "Abstract length", "Numbers in the abstract", "Numerical density", "Clusters of numbers",
+    "Concepts per sentence", "Figure and table captions", "Table values repeated in prose",
+}
+HIGH_IDS = {"FG.contrast", "FG.font_size", "FG.text_overload",
+            "scibert_inanim_verb_surp_mean", "spacy_inanim_trans_pct"}
+
+ADVICE = {
+    "numbers": "State what the values compare and keep the relevant denominator nearby.",
+    "terms_code": "Define new terms at first use and reuse precise names consistently.",
+    "fig_table": "Check the labels and takeaway at printed size.",
+    "citations": "Verify that each claim points to its most relevant source.",
+    "prose_ai": "Read the passage in context and clarify the link between claims.",
+    "Function words": "Check whether the verbs make agency and uncertainty clear.",
+    "Clause structure": "Make the subject of each linked clause easy to identify.",
+    "Clusters of numbers": "Pair the main comparison with its interpretation.",
+    "Concepts per sentence": "Check that readers can identify the head noun and its modifiers.",
+    "Table values repeated in prose": "Use the prose to explain the comparison in the table.",
+    "Abstract length": "Check that the question, approach and finding are easy to locate.",
+    "FG.text_overload": "Check whether secondary labels obscure the main comparison.",
+    "LY.float_rhythm": "Check the distance between each float and its first mention.",
+    "LY.page_widow": "Check the paragraph across the page break.",
+    "LY.dangling_cite": "Keep the citation with the clause it supports.",
+    "S.2": "Check that each paragraph develops one idea.",
+    "L.9": "Expand unfamiliar acronyms at first use.",
+    "Word predictability": "Check whether the highlighted wording conveys the intended mechanism.",
+    "Vocabulary variation": "Keep key terms consistent and check repeated generic phrasing.",
+    "Unfamiliar word pairs": "Explain unfamiliar pairings where they first appear.",
+    "Sentence rhythm": "Read the longest sentences for unclear clause boundaries.",
+    "Paragraph rhythm": "Keep each explanation with the claim it supports.",
+    "Connections between sentences": "Make the logical link to the preceding sentence explicit.",
+    "Transitions": "Check whether each transition reflects the actual relation between claims.",
+    "FG.font_size": "Read the smallest label at printed size.",
+    "FG.contrast": "Increase the contrast between the label and its background.",
+    "FG.shadow_gradient": "Check if shading makes the marks harder to distinguish.",
+    "naming_two_word_share": "Check that similar names identify distinct concepts.",
+    "naming_rarest_labels": "Define unfamiliar names when first introduced.",
+    "local_phrase_burst": "Read both examples and check for redundant transitions.",
+    "semantic_caption_noun_stack": "Spell out how the modifiers relate to the head noun.",
+    "table_row_parens": "Consider moving a long qualification into a table note.",
+    "AP.4": "Check the target label and rebuild the document.",
+    "C.7": "Verify the cited key against the bibliography and rebuild.",
+    "IN.duplicate_prose": "Compare the repeated passages before removing any duplicate.",
+    "IN.invalid_cites": "Check the citation against the printed reference list.",
+    "IN.compile": "Fix the compiler error and rebuild.",
+    "IN.page_limit": "Verify the last main-text page against the submission limit.",
 }
 
 
-def check(key, title, status, value, why, where, polish):
+def check(key, title, status, value, why, where, criterion, *, hard=False, group=""):
+    suggestion = ADVICE.get(key) or ADVICE.get(title) or ADVICE.get(group)
+    if not suggestion:
+        if key.startswith(("scibert_", "spacy_")):
+            suggestion = "Check the subject and verb together in the cited sentence."
+        elif key.startswith(("FG.", "LY.")):
+            suggestion = "Inspect the marked area at the final page size."
+        else:
+            suggestion = "Check the highlighted passage in context."
     return {
-        "id": key,
-        "title": title,
-        "status": status,
-        "blocks_gate": status == REVISION or (polish and status == IMPROVE),
-        "value_and_range": value,
-        "why": why,
-        "where": where,
+        "id": key, "title": title, "status": status,
+        "priority": "High" if hard or key in HIGH_IDS or title in HIGH_FEATURES else "Mid",
+        "blocks_gate": hard,
+        "value_and_range": value, "where": where, "criterion": criterion,
+        "why": why, "suggestion": suggestion,
     }
 
 
-def verdict(checks, errors):
-    counts = Counter(x["status"] for x in checks)
-    status = INCOMPLETE if errors else next((s for s in ORDER if counts[s]), GOOD)
+def summary(checks):
     return {
-        "status": status,
-        "counts": {s: counts[s] for s in ORDER},
-        "errors": errors,
-        "exit_code_strict": 2 if errors else int(status == REVISION),
-        "exit_code_polish": 2 if errors else int(status != GOOD),
+        "high": sum(x["priority"] == "High" and x["status"] != GOOD for x in checks),
+        "mid": sum(x["priority"] == "Mid" and x["status"] != GOOD for x in checks),
+        "good": sum(x["status"] == GOOD for x in checks),
     }
 
 
-def writing_checks(paper, ts, refs, polish):
+def writing_checks(paper, ts):
     body = [p for p in paper.paragraphs if p.zone == "main_core"]
-    gate = ts["orthogonal_families"]
-    blocking = {
-        x["key"]
-        for f in gate["families"]
-        if f["status"] == "FAIL"
-        for x in f["failing"]
-        if gate["n_families_fail"] > 2
-    }
-    if gate["extreme_limit_exceeded"]:
-        blocking.update(x["key"] for x in gate["extreme_outliers"])
-    rows = {}
-    for row in ts["comparisons"]:
-        k = row["key"]
-        low, high = (0, row["p75"]) if row["zero_inflated"] else (row["p10"], row["p90"])
-        band = "P75" if row["zero_inflated"] else "P10–P90"
-        if polish and k in CORE:
-            low, high = np.percentile(refs[ts["slice"]][k]["sorted_values"], [15, 85])
-            band = "P15–P85"
-        if k in UPPER_ONLY or row["zero_inflated"]:
-            low = 0
-            band = "≤" + band.split("–")[-1]
-        value = row["value"]
-        status = (
-            REVISION if k in blocking else IMPROVE if row["is_extreme"] or not low <= value <= high else GOOD
-        )
-        rows[k] = (
-            status,
-            row,
-            f"{row['label']} {value:g} (P{row['percentile']:.0f}), {band} [{low:.4g}, {high:.4g}]",
-        )
-    targets = WRITING.copy()
-    if polish:
-        targets["Acronyms at first use"] = "unexplained_acronym_rate"
-    for title, keys in targets.items():
-        candidates = [rows[k] for k in keys.split() if k in rows]
-        if not candidates:
+    rows = {r["key"]: r for r in ts["comparisons"]}
+    for title, keys in WRITING.items():
+        applicable = [rows[k] for k in keys.split() if k in rows]
+        if not applicable:
             continue
-        status, row, summary = min(
-            candidates,
-            key=lambda x: (ORDER.index(x[0]), not x[1]["is_extreme"], -abs(x[1]["percentile"] - 50)),
-        )
-        if row["is_extreme"]:
-            summary += " · EXTREME"
-        yield check(
-            row["key"], title, status, summary, row["why"], locate(row, paper, ts["evidence"], body), polish
-        )
+        row = min(applicable, key=lambda x: (
+            ("FAIL", "WARN", "PASS").index(x["status"]), -abs(x["percentile"] - 50)
+        ))
+        key = row["key"]
+        status = {"FAIL": REVISION, "WARN": IMPROVE, "PASS": GOOD}[row["status"]]
+        if key in UPPER_ONLY or row["zero_inflated"]:
+            criterion = f"Good ≤P90 ({row['p90']:g}), revise >P95 ({row['p95']:g})"
+        else:
+            criterion = (f"Good P10–P90 [{row['p10']:g}, {row['p90']:g}], "
+                         f"revise outside P5–P95 [{row['p5']:g}, {row['p95']:g}]")
+        yield check(key, title, status,
+                    f"{row['label']} {row['value']:g} (P{row['percentile']:.1f}, n={row['ref_n']})",
+                    row["why"], locate(row, paper, ts["evidence"], body), criterion, group=row["group"])
+
+
+def local_checks(paper, result, refs, venue):
+    ts = result["text_stats"]
     parens = ts["evidence"].get("table_long_row_parens", [])
-    if parens:
+    max_words = result["raw_metrics"].get("table_row_paren_max_words")
+    if max_words is not None and np.isfinite(max_words):
         p90 = refs[ts["slice"]]["table_row_paren_max_words"]["p90"]
         yield check(
             "table_row_parens",
             "Parentheses in row labels",
-            IMPROVE,
-            f"{max(x['paren_words'] for x in parens)} words, 2020–2023 P90={p90:g}w",
+            IMPROVE if max_words >= 4 else GOOD,
+            f"{max_words:g} words, 2020–2023 P90={p90:g}w",
             "Readers can lose their place when a row label contains a long qualification.",
-            " · ".join(f"{x['table']} p.{x['page']} {x['quote']}" for x in parens),
-            polish,
+            " · ".join(f"{x['table']} p.{x['page']} {x['quote']}" for x in parens)
+            or ", ".join(f"Table {t.caption_num} p.{t.page}" for t in paper.tables if t.zone == "main_core" and t.n_cells >= 4),
+            "≤3 words",
         )
 
-
-def local_checks(paper, result, refs, polish, venue):
     labels, fonts = measure_labels(paper)
     local = refs["local"]
     member = local["venues"].get(result["paper"]["sha256"])
@@ -175,10 +186,10 @@ def local_checks(paper, result, refs, polish, venue):
                 "naming_two_word_share",
                 "Two-word names",
                 GOOD if lo <= share <= hi else IMPROVE,
-                f"{share:.1f}% of {len(labels)} labels, all P10–P90 [{lo:.1f}, {hi:.1f}]%",
+                f"{share:.1f}% of {len(labels)} labels",
                 "Similar names can make distinct steps difficult to tell apart.",
                 " · ".join((examples or list(labels.values()))[:3]),
-                polish,
+                f"all P10–P90 [{lo:.1f}, {hi:.1f}]%",
             )
             yield check(
                 "naming_rarest_labels",
@@ -187,9 +198,14 @@ def local_checks(paper, result, refs, polish, venue):
                 f"{ranked[0][0]:.2f} bits per word at most, descriptive only",
                 "Specialized names may need a definition before readers can use them.",
                 " · ".join(f"{v} ({n:.2f} bits)" for n, v in ranked[:5]),
-                polish,
+                "Descriptive ranking by word surprisal",
             )
-        bursts = phrase_bursts(paper)
+        freq = local["phrase_papers"]
+        n = refs["meta"]["parsed_valid"]
+        bursts = sorted(
+            (hit for hit in phrase_bursts(paper) if freq.get(hit[1], 0) * 100 < 5 * n),
+            key=lambda hit: (freq.get(hit[1], 0), hit[0], hit[1]),
+        )
         raw["local_phrase_burst"] = bursts
         yield check(
             "local_phrase_burst",
@@ -197,9 +213,9 @@ def local_checks(paper, result, refs, polish, venue):
             IMPROVE if bursts else GOOD,
             f"{len(bursts)} phrases occurring ≥4 times on one page",
             "A repeated transition can make successive claims sound interchangeable.",
-            " · ".join(f"p.{p} “{s}” ×{n} — {' / '.join(q)}" for p, s, n, q in bursts)
+            " · ".join(f"p.{p} “{s}” ×{count} ({freq.get(s, 0)}/{n} papers) · {' / '.join(q)}" for p, s, count, q in bursts)
             or f"pp.1–{paper.main_core_end_page}",
-            polish,
+            "≥4 on one page and seen in <5% of reference papers",
         )
     if "figure" in result["pillars_enabled"] and fonts:
         pool = local["font_ratios"][scope]
@@ -227,7 +243,7 @@ def local_checks(paper, result, refs, polish, venue):
                 for f in fonts
             )
             + (" · source " + ", ".join(source_warnings) if source_warnings else ""),
-            polish,
+            "≥5 pt and no source font warnings",
         )
 
 
@@ -247,18 +263,23 @@ def findings(result, paper):
             f["status"] == "RASTER_ONLY" and f["rel_path"] in x["message"] for f in fig["figures"]
         ):
             continue
-        if x["severity"] != "INFO":
+        if x["severity"] != "INFO" or x.get("zone") == "appendix":
             yield x
     for x in result["layout_findings"]:
         if x["rule"] == "FG.raster_wrapped" and fig["status"] != "PDF_ONLY_PARTIAL":
             continue
-        if x["tier"] in ("WARN", "FAIL") or x["rule"] == "FG.shadow_gradient":
-            yield x
+        if x["tier"] in ("WARN", "FAIL") or x["rule"] in {
+            "FG.shadow_gradient", "FG.text_overload", "LY.float_rhythm", "LY.page_widow", "LY.dangling_cite",
+        }:
+            yield dict(x, category="Figure/Table" if x["rule"].startswith("FG.") else x["category"])
     for f in fig["figures"]:
         loc = " ".join(filter(None, [f.get("label"), f["rel_path"], f.get("source_loc")]))
         main = f["zone"] == "main"
         if not main:
             loc = "Appendix · " + loc
+        if main and f.get("n_measurable_labels") and not f["n_low_contrast_labels"]:
+            yield dict(rule="FG.contrast", severity="INFO", location=loc, category="Figure/Table",
+                       message=f"0 of {f['n_measurable_labels']} measured labels below 4.5:1")
         for x in f.get("zlab_fig_flags", []):
             if x["severity"] == "INFO" or (
                 x["rule"] == "FG.font_size" and "figure_fonts" in result["raw_metrics"]
@@ -270,7 +291,7 @@ def findings(result, paper):
                 severity=x["severity"] if main else "INFO",
                 raw_severity=x["severity"],
                 zone=f["zone"],
-                blocks_gate=main and x["severity"] == "FAIL",
+                blocks_gate=False,
                 category="Figure/Table",
             )
         if f.get("error"):
@@ -295,19 +316,18 @@ def findings(result, paper):
         yield dict(x, message=x["issue"], rule="review." + x["rule"], severity="WARN", category="Language")
 
 
-def fixed_checks(result, paper, polish):
+def fixed_checks(result, paper):
     groups = {}
     rows = list(findings(result, paper))
     result["raw_findings"] = rows
     for x in rows:
         key = x["rule"]
-        category = x.get("category", "Integrity")
-        if key.startswith(("L.", "LA.", "F.", "S.", "SUB.", "C.", "P.")) and x["severity"] == "WARN":
-            key = "review." + category.lower().replace("/", "_").replace(" ", "_")
+        x["blocks_gate"] = x.get("confirmed", False) and x["severity"] == "FAIL"
         groups.setdefault(key, []).append(x)
     for key, items in groups.items():
         x = min(items, key=lambda x: ("FAIL", "WARN", "INFO").index(x["severity"]))
-        status = {"FAIL": REVISION, "WARN": IMPROVE, "INFO": GOOD}[x["severity"]]
+        hard = any(item["blocks_gate"] for item in items)
+        status = REVISION if hard else GOOD if x["severity"] == "INFO" else IMPROVE
         category = x.get("category", "Integrity")
         why = x.get("why") or REASONS.get(category, REASONS["Integrity"])
         seen = {}
@@ -320,6 +340,11 @@ def fixed_checks(result, paper, polish):
                 loc = (loc + " " + quote).strip()
             loc = loc or f"pp.1–{paper.main_core_end_page}"
             msg = item["message"]
+            if item.get("value") and item.get("percentile"):
+                msg = ", ".join(
+                    f"{k.replace('_', ' ')} {v:g} (P{item['percentile'][k]:.1f})"
+                    for k, v in item["value"].items()
+                )
             seen.setdefault(msg, []).append(loc)
         first = next(iter(seen))
         where = " · ".join(
@@ -330,10 +355,38 @@ def fixed_checks(result, paper, polish):
             if key.startswith("review.") or key[-1].isdigit()
             else key.split(".")[-1].replace("_", " ").capitalize()
         )
-        yield check(key, title, status, first, why, where, polish)
+        title = {
+            "S.2": "Paragraph length", "L.1": "Wordy expressions", "L.2": "Promotional wording",
+            "L.9": "Acronyms at first use", "L.10": "Abbreviation punctuation",
+            "LA.1a": "Short final lines", "LA.1b": "Hyphenated paragraph endings",
+            "LA.1c": "Single-line spillover", "FG.5": "Text-only pages", "C.3": "Reference count",
+            "AP.4": "Cross-references", "C.7": "Bibliography keys", "SUB.1": "Final page usage",
+        }.get(key, title)
+        criterion = {
+            "S.2": f"Review paragraphs outside 3–{24 if paper.is_two_col else 12} lines",
+            "L.1": "Review phrases with a shorter equivalent",
+            "L.2": "Review unsupported claims of novelty or importance",
+            "L.9": "Look for a definition next to the first use",
+            "L.10": "Check punctuation after abbreviated examples",
+            "LA.1a": "Review paragraph tails of one or two words",
+            "LA.1b": "Review split words at paragraph endings",
+            "LA.1c": "Review an isolated final line on the next page",
+            "FG.5": "Review two or more successive text-only pages",
+            "FG.contrast": "Rendered contrast ≥4.5:1",
+            "LY.page_widow": "Review a single continuation line at the top of a page",
+            "LY.dangling_cite": "Review isolated citations or parentheses",
+            "FG.style": "Review ≥5 outlying style measures",
+            "FG.shadow_gradient": "Check shading or offset translucent shapes",
+            "FG.raster_wrapped": "Inspect image-only artwork at print size",
+            "C.3": "Review bibliographies with fewer than 35 entries",
+            "SUB.1": "Review the last main-text page for overflow or excess space",
+        }.get(key, "0 confirmed errors" if hard else x.get("criterion", "Review each occurrence"))
+        if x.get("zone") == "appendix":
+            criterion = "Appendix · informational"
+        yield check(key, title, status, first, why, where, criterion, hard=hard)
 
 
-def semantic_checks(sem, polish):
+def semantic_checks(sem):
     hits = sem["caption_hits"]
     yield check(
         "semantic_caption_noun_stack",
@@ -342,7 +395,7 @@ def semantic_checks(sem, polish):
         f"{len(hits)} stacks of ≥4 components",
         "Readers may need to unpack several modifiers to identify the subject.",
         " · ".join(hits) or "Main figure and table captions",
-        polish,
+        "Review stacks of ≥4 components",
     )
     titles = {
         "scibert_all_verb_surp_p90": "Least predictable verbs",
@@ -357,22 +410,23 @@ def semantic_checks(sem, polish):
             x["key"],
             titles[x["key"]],
             IMPROVE if x["tier"] == "WARN" else GOOD,
-            f"{x['value']:.3g}, P5–P95 [{ref['p5']:.3g}, {ref['p95']:.3g}]",
+            f"{x['value']:.3g} (P{x['percentile']:.1f}, n={ref['n']})",
             x["why"],
-            " · ".join(f"p.{v['p']} {v['s']}" for v in sem["surprising"][:2]) or "Main prose",
-            polish,
+            " · ".join(f"p.{v['p']} [{v['verb']}] {v['s']}" for v in x["examples"])
+            or "Main prose (no matching verbs)",
+            f"P5–P95 [{ref['p5']:.3g}, {ref['p95']:.3g}]",
         )
 
 
-def collect(result, paper, refs, polish, venue):
+def collect(result, paper, refs, venue):
     ts = result["text_stats"]
     checks = []
     if ts["status"] == "OK":
-        checks.extend(writing_checks(paper, ts, refs, polish))
+        checks.extend(writing_checks(paper, ts))
     if refs and paper.parse_integrity_ok and {"figure", "writing"}.intersection(result["pillars_enabled"]):
-        checks.extend(local_checks(paper, result, refs, polish, venue))
-    checks.extend(fixed_checks(result, paper, polish))
+        checks.extend(local_checks(paper, result, refs, venue))
+    checks.extend(fixed_checks(result, paper))
     sem = result["semantic"]
     if sem and sem["status"] == "OK":
-        checks.extend(semantic_checks(sem, polish))
-    return sorted(checks, key=lambda x: ORDER.index(x["status"]))
+        checks.extend(semantic_checks(sem))
+    return sorted(checks, key=lambda x: (x["status"] == GOOD, x["priority"] == "Mid", ORDER.index(x["status"])))

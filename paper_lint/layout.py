@@ -145,6 +145,11 @@ def layout_findings(paper, words, refs, active, project=None):
             search=p.last_line_text,
             source_loc=sl,
         )
+    for key, criterion in (("dangling_cite", "Isolated citation or parenthesis"),
+                           ("page_widow", "One continuation line at page top")):
+        if body and not values[key]:
+            emit("LY." + key, "INFO", {key: 0}, refs, "all", criterion,
+                 "Readers must reconnect a detached ending to the preceding claim.", "Main body")
     if values["two_lines"]:
         emit(
             "LY.page_widow",

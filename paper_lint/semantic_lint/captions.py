@@ -39,6 +39,6 @@ def caption_hits(paper, nlp):
     caps = [c for c in paper.captions if c.zone == "main_core" and c.kind in {"figure", "table"}]
     return [
         f"{cap.kind.title()} {cap.num} p.{cap.page} “{phrase}”"
-        for cap, doc in zip(caps, nlp.pipe([c.text for c in caps]))
+        for cap, doc in zip(caps, nlp.pipe([c.semantic_text or c.text for c in caps]))
         for phrase in stacks(doc)
     ]

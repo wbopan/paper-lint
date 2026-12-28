@@ -1,15 +1,4 @@
-"""2020–2023 distributional fidelity, LOO lexical/bigram stats, and 8-family orthogonal scorecard.
-
-Zero hardcoded open-class AI wordlists and zero subjective directional stereotypes:
-  - Interior distributions use both tails except for upper-only density and friction measurements:
-      EXTREME: <= P2 or >= P98 (or outside 2020–2023 [min, max]) — top spotlight
-      FAIL:    < P5 or > P95 (5% low + 5% high = 10% tail)      — counts toward family gate
-      WARN:    P5..P10 or P90..P95                              — explicitly surfaced for polishing
-  - Zero-inflated boundary distributions (2020–2023 P10 == 0, where 0 is the normal mode):
-      EXTREME: >= P98 (or > 2020–2023 max)
-      FAIL:    > P90 (10% upper tail)
-      WARN:    > P75 (and > 0)
-"""
+"""Writing distributions, document-excluded lexical statistics and per-feature comparisons."""
 from __future__ import annotations
 
 import gzip
@@ -29,68 +18,12 @@ from .word_lm import load_word_lm, score_word_lm
 
 # Low counts of these signals do not warrant adding complexity to a paper.
 UPPER_ONLY = {
+    "sent_num_burst_rate", "sent_concept_overload_pct",
     "unexplained_acronym_rate", "modifier_stack_per_1000w", "scoreboard_per_1000w",
     "sent_num_max", "triadic_list_per_1000w", "contrastive_frame_per_1000w",
     "without_sent_pct", "because_open_pct", "unseen_bigram_per_1000w",
     "unseen_rep_bigram_per_1000w", "vocab_surprisal_loo", "word_lm_sent_sd", "sent_concepts_mean",
 }
-
-
-# 8 orthogonal, zero-blacklist writing-quality families (no collinear duplicates within a family)
-ORTHOGONAL_FAMILIES: list[dict[str, Any]] = [
-    {
-        "id": "breathing_room",
-        "name": "Natural Language Breathing Room",
-        "metrics": ["func_word_alpha_pct", "para_func_word_p10", "sec_func_word_min", "aux_modal_alpha_pct", "mean_alpha_word_len"],
-        "fix_hint": "Match 2020–2023 prose connective skeleton (articles, auxiliaries, prepositions, word length) across every section instead of telegraphic noun stacks or padded fluff.",
-    },
-    {
-        "id": "number_load",
-        "name": "Number Load, Scoreboards & Statistical Clutter",
-        "metrics": ["body_nums_per_100w", "sec_num_density_max", "abstract_nums_per_100w", "scoreboard_per_1000w", "decimal_num_pct", "table_num_echo_pct", "stat_clutter_per_1000w", "spelled_frac_per_1000w"],
-        "fix_hint": "Keep exact digits and CI/P90/p-value audits in tables or the Appendix; narrate clear trends in main prose without inline scoreboards or awkward spelled-out fractions ('three fifths').",
-    },
-    {
-        "id": "concept_friction",
-        "name": "Concept Load, Parentheticals & Code Primitives",
-        "metrics": ["sent_concepts_mean", "unseen_bigram_per_1000w", "paren_char_share_pct", "mono_char_pct", "hyphen_compound_per_1000w", "tfidf_core_hapax_pct"],
-        "fix_hint": "Keep concept load, novel 2-word compounds, parentheticals, and naming consistency within the 2020–2023 distribution; keep code identifiers out of main prose.",
-    },
-    {
-        "id": "figure_table_restraint",
-        "name": "Figure & Table Restraint (Main Body)",
-        "metrics": ["caption_words_mean", "caption_nums_per_cap", "fig_words_mean", "fig_nums_mean", "fig_dot_abbr_mean", "table_hdr_dot_abbr_pct", "tab_cell_words_mean"],
-        "fix_hint": "Keep one main takeaway per figure/table, descriptive concise captions, plain full header labels (no truncated 'Fin.'/'Tok.' abbreviations), and compact table cells.",
-    },
-    {
-        "id": "rhythm_coherence",
-        "name": "Sentence Rhythm, Tails & Local Chaining",
-        "metrics": ["short_sent_frac", "long_sent_frac", "sent_len_std", "para_words_std", "sent_tail_tackon_pct", "para_local_coherence", "echo_delta_pct", "commas_per_sent"],
-        "fix_hint": "Preserve natural sentence- and paragraph-length variety (avoid over-flattening every sentence to ~18w); chain consecutive sentences locally (t-1 echo > t-5 echo) instead of jumping across topics.",
-    },
-    {
-        "id": "lexical_lm",
-        "name": "2020–2023 Language Model & Compressibility",
-        "metrics": ["word_lm_h2", "word_lm_sent_sd", "prose_zlib_2k", "mattr_100", "triadic_list_per_1000w"],
-        "fix_hint": "Prefer plain, natural scientific wording and consistent term reuse aligned with 2020–2023 papers (check the high-surprisal sentences in Layer 2) instead of novel figurative phrasing or nonstop 'X, Y, and Z' triads.",
-    },
-    {
-        "id": "syntactic_cadence",
-        "name": "Closed-Class Syntax, Grounding & Discourse",
-        "metrics": [
-            "because_open_pct", "without_sent_pct", "latin_abbr_sent_pct", "vague_quant_per_1000w",
-            "comma_pivot_pct", "spatial_prep_pct", "pronoun_opener_pct", "copula_sent_pct",
-            "indef_article_share_pct", "coord_sent_pct", "end_appendix_pct",
-        ],
-        "fix_hint": "Align closed-class grammar with 2020–2023 papers: refer back to established objects ('the/this/it'), avoid repetitive 'Because...' openers and 'without ...' qualifiers, keep natural scholarly markers ('e.g./i.e./several'), and vary clause connectives.",
-    },
-    {
-        "id": "citation_lineage",
-        "name": "Citation Depth, Spread & Scholarly Lineage",
-        "metrics": ["total_references", "cite_groups_per_1000w", "zero_cite_section_frac", "ref_classic_5yr_pct", "narrative_cite_pct", "rw_cite_share_pct", "cite_top_sec_share_pct", "cite_recite3_pct"],
-        "fix_hint": "Ground claims in foundational (>=5 yr) literature across Intro/Method/Eval instead of quarantining citations in Related Work; re-engage core anchor papers with narrative citations.",
-    },
-]
 
 
 def compute_corpus_lexical_rarity(
@@ -210,8 +143,6 @@ SLICES = tuple(VENUES)
 def validate_generation(directory, stats, lm):
     meta = stats["meta"]
     required = {r[0] for r in METRIC_SPECS}
-    for family in ORTHOGONAL_FAMILIES:
-        required.update(family["metrics"])
     for name in SLICES:
         group = stats[name]
         if not required.intersection(group):
@@ -231,12 +162,9 @@ def validate_generation(directory, stats, lm):
                 or not all(math.isfinite(x) for x in values + bounds)
             ):
                 raise ValueError(f"Invalid distribution for {name}/{key}")
-    gate = meta["orthogonal_gate_calibration"]
-    cap = gate["max_extreme_outliers"]
-    if (type(cap) is not int or not 0 <= cap <= 9
-            or gate["joint_pass_count"] != gate["joint_pass_by_cap"][str(cap)]
-            or gate["joint_pass_rate_pct"] != round(100 * (gate["joint_pass_count"] / gate["n_papers"]), 2)):
-        raise ValueError("Inconsistent joint gate calibration")
+    phrases = stats["local"]["phrase_papers"]
+    if not phrases or any(type(n) is not int or not 0 < n <= meta["parsed_valid"] for n in phrases.values()):
+        raise ValueError("Invalid phrase reference")
     if meta["schema"] != "1.3.0":
         raise ValueError("Unsupported baseline schema")
     for name in BASELINE_FILES:
@@ -278,7 +206,7 @@ def load_baseline(directory: Path):
         n = meta["parsed_valid"]
         if n < MIN_REFERENCE_PAPERS:
             raise ValueError(f"Only {n} reference papers, need at least {MIN_REFERENCE_PAPERS}")
-        counts = (meta["slice_counts"]["all"], meta["orthogonal_gate_calibration"]["n_papers"],
+        counts = (meta["slice_counts"]["all"],
                   vocab["n_docs"], len(vocab["pdf_sha256"]), bigrams["n_docs"], lm["n_docs"])
         if any(count != n for count in counts):
             raise ValueError(f"Inconsistent baseline counts: expected {n}, got {counts}")
@@ -365,12 +293,12 @@ def compare_against_reference(
             if key not in UPPER_ONLY and not zero_inflated and fval < p5:
                 status, side = "FAIL", "LOW"
                 is_extreme = fval <= p2
-            elif fval > (p90 if zero_inflated else p95):
+            elif fval > p95:
                 status, side = "FAIL", "HIGH"
                 is_extreme = fval >= p98
             elif key not in UPPER_ONLY and not zero_inflated and fval < p10:
                 status, side = "WARN", "LOW"
-            elif fval > (p75 if zero_inflated else p90):
+            elif fval > p90:
                 status, side = "WARN", "HIGH"
 
         rows.append({
@@ -390,109 +318,14 @@ def compare_against_reference(
             "p95": round(p95, 4),
             "max": round(ref_max, 4),
             "percentile": pct,
-            "reference": {"p75": p75, "p90": p90} if zero_inflated else {"p5":p5, "p50":p50, "p95":p95},
+            "reference": {"p5":p5, "p50":p50, "p95":p95},
             "tier": "EXTREME" if is_extreme else status,
             "slice": group_key,
             "criterion": ("Descriptive only" if mode=="info" else
-                          "FAIL >P90, WARN >P75, extreme at P98" if zero_inflated else
-                          "FAIL >P95, WARN >P90, extreme at P98" if key in UPPER_ONLY else
+                          "FAIL >P95, WARN >P90, extreme at P98" if key in UPPER_ONLY or zero_inflated else
                           "FAIL outside P5–P95, WARN outer P10–P90 bands, extreme at P2/P98"),
             "why": writing_reason(key,group,side),
             "localization": label,
             "status": status,
         })
     return rows
-
-
-def joint_gate(families, ref_stats):
-    """All active fidelity metrics count, including those outside the eight families."""
-    calibration = ref_stats["meta"]["orthogonal_gate_calibration"]
-    cap = calibration["max_extreme_outliers"]
-    extreme = families["n_extreme_total"]
-    failed = families["n_families_fail"]
-    return {
-        "max_extreme_outliers": cap,
-        "extreme_limit_exceeded": extreme > cap,
-        "joint_pass": failed <= 2 and extreme <= cap,
-    }
-
-
-def evaluate_orthogonal_families(comparisons: list[dict[str, Any]]) -> dict[str, Any]:
-    """Aggregate Layer 3 two-sided distributional fidelity metrics into 8 orthogonal families.
-
-    Also spotlights all EXTREME outliers (<=P2 or >=P98, or outside 2020–2023 [min, max])
-    and explicitly exposes WARN (P5-P10 / P90-P95) borderline drifts per family.
-    """
-    by_key = {c["key"]: c for c in comparisons}
-    families_out = []
-    n_fail = 0
-    n_warn = 0
-
-    for fam in ORTHOGONAL_FAMILIES:
-        present = [by_key[k] for k in fam["metrics"] if k in by_key]
-        if not present:
-            families_out.append({
-                "id": fam["id"], "name": fam["name"], "status": "NA",
-                "n_present": 0, "n_fail": 0, "n_warn": 0, "n_extreme": 0,
-                "failing": [], "warning": [], "fix_hint": fam["fix_hint"],
-            })
-            continue
-        fails = [c for c in present if c["status"] == "FAIL"]
-        warns = [c for c in present if c["status"] == "WARN"]
-        extremes = [c for c in fails if c.get("is_extreme")]
-
-        # Binomial size normalization across 8 families
-        need_fails = 3 if len(present) >= 9 else 2
-        if len(fails) >= need_fails:
-            st = "FAIL"
-            n_fail += 1
-        elif len(fails) >= 1 or len(warns) >= 2:
-            st = "WARN"
-            n_warn += 1
-        else:
-            st = "PASS"
-
-        def _pack(c: dict[str, Any]) -> dict[str, Any]:
-            return {
-                "key": c["key"], "label": c["label"], "value": c["value"],
-                "side": c["side"], "is_extreme": c.get("is_extreme", False),
-                "p5": c["p5"], "p10": c["p10"], "p50": c["p50"], "p90": c["p90"], "p95": c["p95"],
-                "percentile": c["percentile"],
-            }
-
-        families_out.append({
-            "id": fam["id"],
-            "name": fam["name"],
-            "status": st,
-            "n_present": len(present),
-            "n_fail": len(fails),
-            "n_warn": len(warns),
-            "n_extreme": len(extremes),
-            "failing": [_pack(c) for c in sorted(fails, key=lambda x: abs(x["percentile"] - 50), reverse=True)],
-            "warning": [_pack(c) for c in sorted(warns, key=lambda x: abs(x["percentile"] - 50), reverse=True)],
-            "fix_hint": fam["fix_hint"],
-        })
-
-    # Collect all extreme 2020–2023 outliers across gated family metrics (P0-P2 / P98-P100 spotlight)
-    gated_keys = {k for fam in ORTHOGONAL_FAMILIES for k in fam["metrics"]}
-    all_extremes = [
-        {
-            "key": c["key"], "label": c["label"], "value": c["value"],
-            "side": c["side"], "p5": c["p5"], "p50": c["p50"], "p95": c["p95"],
-            "min": c["min"], "max": c["max"], "percentile": c["percentile"],
-            "in_family": c["key"] in gated_keys,
-        }
-        for c in comparisons
-        if c["mode"] == "fidelity" and c.get("is_extreme")
-    ]
-    all_extremes.sort(key=lambda x: (not x["in_family"], -abs(x["percentile"] - 50)))
-
-    return {
-        "n_families_fail": n_fail,
-        "n_families_warn": n_warn,
-        "n_families_total": len(ORTHOGONAL_FAMILIES),
-        "n_extreme_total": len(all_extremes),
-        "n_extreme_in_families": sum(1 for x in all_extremes if x["in_family"]),
-        "extreme_outliers": all_extremes,
-        "families": families_out,
-    }

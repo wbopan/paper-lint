@@ -8,21 +8,19 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .checks import IMPROVE, REVISION, collect, verdict
+from .checks import collect, summary
 from .corpus import ML, NLP, VENUES
 from .figure_lint import run_figlint_on_paper
 from .llm_lint import run_llm_checks
 from .pdf_parser import parse_paper_pdf
 from .report import GUIDANCE, render_markdown_report, sanitize_for_json, write_reports
-from .tex_utils import TexProject, load_tex_project
+from .tex_utils import TexProject, check_tex_pdf_consistency, load_tex_project
 from .writing_lint import (
     compare_against_reference,
-    evaluate_orthogonal_families,
     extract_text_metrics,
 )
 from .writing_lint.reference import (
     add_corpus_metrics,
-    joint_gate,
     load_baseline,
     pdf_digest,
 )
@@ -93,13 +91,11 @@ def resolve_inputs(
 
 def compute_diff_against_prev(cur, path):
     prev = json.loads(path.read_text())
-    old = prev["verdict"]
-    now = cur["verdict"]["counts"]
+    old = prev.get("summary")
+    now = cur["summary"]
     metrics = prev.get("raw_metrics", prev.get("text_stats", {}).get("metrics", {}))
     return {
-        "previous": old["status"],
-        "revision_delta": now[REVISION] - old.get("counts", {}).get(REVISION, len(old.get("blockers", []))),
-        "improve_delta": now[IMPROVE] - old.get("counts", {}).get(IMPROVE, len(old.get("warnings", []))),
+        "counts": {k: now[k] - old[k] for k in now} if old else {},
         "metrics": {
             k: v - metrics[k]
             for k, v in cur["raw_metrics"].items()
@@ -122,7 +118,7 @@ def lint_paper(
     skip_figlint: bool = False,
     prev_json: str | None = None,
     semantic: bool = False,
-    polish: bool = False,
+    page_limit: int | None = None,
     venue: str | None = None,
 ) -> dict[str, Any]:
     active = set(pillars) if pillars is not None else set(ALL_PILLARS)
@@ -155,7 +151,6 @@ def lint_paper(
         "ref_meta": {},
         "metrics": {},
         "comparisons": [],
-        "orthogonal_families": {},
         "evidence": {},
     }
     if "writing" in active:
@@ -207,8 +202,6 @@ def lint_paper(
             ts_raw["evidence"].pop("lm_sent_records", None)
 
             comparisons = compare_against_reference(ts_raw["metrics"], ref_stats, group_key=ref_slice)
-            ortho_fams = evaluate_orthogonal_families(comparisons)
-            ortho_fams.update(joint_gate(ortho_fams, ref_stats))
             ts_block.update(
                 {
                     "status": "OK",
@@ -216,7 +209,6 @@ def lint_paper(
                     "ref_meta": ref_stats.get("meta", {}),
                     "metrics": ts_raw["metrics"],
                     "comparisons": comparisons,
-                    "orthogonal_families": ortho_fams,
                     "evidence": ts_raw["evidence"],
                 }
             )
@@ -319,6 +311,18 @@ def lint_paper(
     }
 
     errors = list(parsed.parse_integrity_errors)
+    if tex_proj:
+        integrity = (zlab_res["findings"] if "zlab" in active
+                     else check_tex_pdf_consistency(tex_proj, parsed, pdf_path))
+        errors.extend(x["message"] for x in integrity if x["rule"] in {
+            "IN.stale_pdf", "IN.unresolved_input", "IN.input_cycle", "IN.tex_pdf_mismatch",
+        })
+    if page_limit is not None and parsed.main_core_end_page > page_limit:
+        zlab_res["findings"].append(dict(
+            rule="IN.page_limit", category="Layout", severity="FAIL", confirmed=True,
+            location=f"p.{parsed.main_core_end_page}",
+            message=f"Main text reaches page {parsed.main_core_end_page}, limit {page_limit}.",
+        ))
     if ts_block.get("error") and ts_block["status"] == "ERROR":
         errors.append(ts_block["error"])
     if fig_res.get("error"):
@@ -364,24 +368,11 @@ def lint_paper(
         "text_stats": ts_block,
         "llm": llm_res,
     }
-    result["checks"] = collect(result, parsed, ref_stats, polish, venue) if not errors else []
-    result["verdict"] = verdict(result["checks"], errors)
-    if not errors:
-        ts_block.pop("comparisons")
-        ts_block.pop("ref_meta")
-        ts_block.pop("metrics")
-        gate = ts_block["orthogonal_families"]
-        if gate:
-            ts_block["orthogonal_families"] = {
-                k: gate[k]
-                for k in (
-                    "n_families_fail",
-                    "n_extreme_total",
-                    "extreme_limit_exceeded",
-                    "joint_pass",
-                    "max_extreme_outliers",
-                )
-            }
+    result["checks"] = collect(result, parsed, ref_stats, venue) if not errors else []
+    result["summary"] = summary(result["checks"])
+    result["errors"] = errors
+    ts_block.pop("ref_meta")
+    ts_block.pop("metrics")
     if prev_json:
         result["diff_prev"] = compute_diff_against_prev(result, Path(prev_json))
     return sanitize_for_json(result)
@@ -393,10 +384,8 @@ def main(argv: list[str] | None = None) -> int:
         description="Offline writing, figure and layout checks for ML and NLP papers.",
     )
     ap.add_argument("--version", action="version", version="%(prog)s 1.3.0")
-    ap.add_argument("--all", action="store_true", help="Include Good checks in Markdown")
-    ap.add_argument(
-        "--polish", action="store_true", help="Require Good and use P15–P85 for core writing metrics"
-    )
+    ap.add_argument("--all", action="store_true", help="Compatibility flag. All checks are always visible.")
+    ap.add_argument("--page-limit", type=int, help="Enforce the specified last page of main text")
     ap.add_argument("--venue", choices=ML + NLP, help="Compare printed type with this venue")
     ap.add_argument("--semantic", action="store_true", help="Optional local spaCy/SciBERT diagnostics")
     ap.add_argument("target", help="Paper directory (containing main.pdf/main.tex) or compiled PDF path")
@@ -420,7 +409,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--strict",
         action="store_true",
-        help="Exit 1 on Needs Revision and 2 on Incomplete (for CI/agent gates)",
+        help="Exit 1 only on confirmed defects. Invalid inputs exit 2.",
     )
     ap.add_argument("--no-figlint", action="store_true", help="Skip figure_lint checks")
     ap.add_argument("--llm", action="store_true", help="Enable optional semantic LLM checks (off by default)")
@@ -428,6 +417,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--base-url", help="OpenAI-compatible base URL for --llm")
     ap.add_argument("--api-key", help="API key for --llm")
     args = ap.parse_args(argv)
+    if args.page_limit is not None and args.page_limit < 1:
+        ap.error("--page-limit must be positive")
 
     pillars = None
     if args.only:
@@ -447,7 +438,7 @@ def main(argv: list[str] | None = None) -> int:
             pillars=pillars,
             enable_llm=args.llm,
             semantic=args.semantic,
-            polish=args.polish,
+            page_limit=args.page_limit,
             venue=args.venue,
             llm_models=models,
             api_key=args.api_key,
@@ -456,11 +447,10 @@ def main(argv: list[str] | None = None) -> int:
             prev_json=args.prev_json,
         )
     except (OSError, ValueError, RuntimeError, KeyError, IndexError, TypeError) as e:
-        print(f"[paper-lint ERROR] {e}", file=sys.stderr)
         path = Path(args.target)
         res = {
             "guidance": GUIDANCE,
-            "verdict": verdict([], [str(e)]),
+            "summary": summary([]), "errors": [str(e)],
             "checks": [],
             "raw_metrics": {},
             "paper": {"name": path.name, "sha256": pdf_digest(path) if path.is_file() else "unavailable"},
@@ -470,8 +460,6 @@ def main(argv: list[str] | None = None) -> int:
 
     if (res.get("semantic") or {}).get("error"):
         print(res["semantic"]["error"], file=sys.stderr)
-    if res["text_stats"].get("status") == "ERROR":
-        print(res["text_stats"]["error"], file=sys.stderr)
     if args.out or args.out_json:
         if args.out:
             write_reports(res, Path(args.out), Path(args.out_json) if args.out_json else None, args.all)
@@ -486,13 +474,14 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(render_markdown_report(res, args.all))
 
-    outcome = res["verdict"]
-    print(f"[paper-lint {outcome['status']}] {len(res['checks'])} checks", file=sys.stderr)
-    if args.polish:
-        return outcome["exit_code_polish"]
-    if args.strict:
-        return outcome["exit_code_strict"]
-    return 2 if outcome["errors"] else 0
+    if res["errors"]:
+        for error in res["errors"]:
+            print(f"[paper-lint] {error}", file=sys.stderr)
+        return 2
+    counts = res["summary"]
+    print(f"[paper-lint] {counts['high']} High Priority · {counts['mid']} Mid Priority · "
+          f"{counts['good']} Good", file=sys.stderr)
+    return int(args.strict and any(x["blocks_gate"] for x in res["checks"]))
 
 
 if __name__ == "__main__":

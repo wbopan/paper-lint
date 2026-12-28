@@ -1067,7 +1067,7 @@ def test_r9_reference_and_missing_data():
             subprocess.run(args, cwd=ROOT, check=True, timeout=45)
             data = json.loads(report.read_text())
             ts = data["text_stats"]
-            assert ts["orthogonal_families"]["n_families_fail"] == 1
+            assert ts["comparisons"] and "orthogonal_families" not in ts
             with (ROOT / "data/ref_papers_metrics.csv").open() as stream:
                 expected = next(r for r in csv.DictReader(stream) if r["id"] == pdf.stem)
             for k in ("unseen_bigram_per_1000w", "word_lm_h2", "word_lm_sent_sd", "vocab_surprisal_loo"):
@@ -1076,7 +1076,7 @@ def test_r9_reference_and_missing_data():
                             ignore=shutil.ignore_patterns("__pycache__", "ref_word_lm.txt.gz"))
             result = subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=45)
             assert result.returncode == 2 and "ref_word_lm.txt.gz" in result.stderr, result.stderr
-            assert json.loads(report.read_text())["verdict"]["status"] == "Incomplete"
+            assert json.loads(report.read_text())["errors"]
 
 
 def test_r10_caption_visibility_and_link():
@@ -1207,7 +1207,7 @@ def test_r10_read_only_compare_and_incomplete_baseline():
                          ("-m", "paper_lint.cli", "sample.pdf", "--strict", "--json", "out.json")]:
                 result = run(*args)
                 assert result.returncode == 2 and "Traceback" not in result.stderr, (corruption, result)
-            assert json.loads((root / "out.json").read_text())["verdict"]["status"] == "Incomplete"
+            assert json.loads((root / "out.json").read_text())["errors"]
         (data / "ref_word_lm.txt.gz").write_bytes(before["ref_word_lm.txt.gz"])
         for n, dist, message in [(1, None, "Invalid writing baseline"),
                                  (119, {}, "Invalid writing baseline"),
@@ -1219,7 +1219,7 @@ def test_r10_read_only_compare_and_incomplete_baseline():
             (data / "ref_stats.json").write_text(json.dumps(stats))
             result = run("-m", "paper_lint.cli", "sample.pdf", "--strict", "--json", "out.json")
             report = json.loads((root / "out.json").read_text())
-            assert result.returncode == 2 and report["verdict"]["status"] == "Incomplete"
+            assert result.returncode == 2 and report["errors"]
             assert message in report["text_stats"]["error"], report["text_stats"]["error"]
 
 
@@ -1297,6 +1297,7 @@ def test_v12_layout_and_figure_diagnostics():
         assert by_rule["LY.float_rhythm"]["tier"] == "WARN"
         assert by_rule["LY.heading_density"]["leadins"] == ["Procedure"]
         assert by_rule["LY.heading_density"]["shortest"][0]["number"] == "1.1"
+        assert [x["tier"] for x in rows if x["rule"] == "FG.text_overload"] == ["INFO", "WARN"]
         assert by_rule["FG.text_overload"]["localization"].startswith("Figure 2")
         assert by_rule["FG.text_overload"]["tier"] == "WARN"
         assert by_rule["FG.pill_radius"]["boxes"][0]["radius"] > 0
@@ -1322,6 +1323,8 @@ def test_v12_layout_and_figure_diagnostics():
         rows = layout_findings(paper, 1000, refs, {"zlab"})
         assert all(x["tier"] == "INFO" and x["rule"] != "LY.float_rhythm" for x in rows)
         assert any(x["value"] == {"two_lines": 1} for x in rows)
+        assert any(x["value"] == {"dangling_cite": 0} for x in rows)
+        assert any(x["value"] == {"page_widow": 0} for x in rows)
 
 
 def test_v12_parser_and_cli():
@@ -1409,10 +1412,10 @@ def test_v12_parser_and_cli():
         ), result
         data = json.loads(path.with_suffix(".json").read_text())
         assert data["semantic"]["status"] == "UNAVAILABLE"
-        assert "Never pad text" in data["guidance"] and path.with_suffix(".md").read_text().startswith("> " + data["guidance"])
+        assert "improve readability" in data["guidance"] and path.with_suffix(".md").read_text().startswith("> " + data["guidance"])
         assert_flat(data)
         assert "## Checks" in path.with_suffix(".md").read_text()
-        assert all(r["id"] not in path.with_suffix(".md").read_text().split("`")[1::2]
+        assert all(r["id"] in path.with_suffix(".md").read_text().split("`")[1::2]
                    for r in data["checks"] if r["status"] == "Good")
 
 
@@ -1421,12 +1424,16 @@ def assert_flat(data):
     ids = set()
     rank = []
     for row in data["checks"]:
-        assert all(row[k] for k in ("id", "title", "value_and_range", "why", "where"))
+        assert all(row[k] for k in ("id", "title", "value_and_range", "criterion", "why", "suggestion", "where"))
         assert isinstance(row["blocks_gate"], bool)
         assert row["id"] not in ids
         ids.add(row["id"])
-        rank.append(["Needs Revision", "Can Be Improved", "Good"].index(row["status"]))
+        assert row["priority"] in ("High", "Mid")
+        assert row["status"] in ("Needs Revision", "Can Be Improved", "Good")
+        rank.append(2 if row["status"] == "Good" else int(row["priority"] == "Mid"))
     assert rank == sorted(rank)
+    assert "verdict" not in data and "status" not in data and not data["errors"]
+    assert data["summary"] == dict(high=rank.count(0), mid=rank.count(1), good=rank.count(2))
 
 
 def test_v12_diagnostic_scope():
@@ -1461,7 +1468,7 @@ def test_v12_diagnostic_scope():
             assert result.returncode == expected, (result, (root / "out.md").read_text()[:800])
             return json.loads((root / "out.json").read_text()), (root / "out.md").read_text()
 
-        data, md = run("writing", 1)
+        data, md = run("writing", 0)
         row = next(x for x in data["checks"] if x.get("id") == "abs_concl_num_overlap")
         assert data["text_stats"]["evidence"]["abs_concl_shared_numbers"] == ["300", "3000"]
         assert "abstract" in row["why"] and "conclusion" in row["why"]
@@ -1478,79 +1485,126 @@ def test_v12_diagnostic_scope():
             doc.save(root / "chart.pdf")
         for appendix in (True, False):
             (root / "main.tex").write_text(
-                "\\documentclass{article}\n\\begin{document}\n" + ("\\appendix\n" if appendix else "")
+                "\\documentclass{article}\n\\begin{document}\n" + prose + "\n" + ("\\appendix\n" if appendix else "")
                 + r"\begin{figure}\includegraphics{chart.pdf}\caption{Results}\end{figure}\end{document}"
             )
-            data, md = run("figure", 0 if appendix else 1)
+            # Exercise both timestamp orders on this generated fixture.
+            import os
+            tex_time = (root / "main.tex").stat().st_mtime
+            os.utime(root / "main.pdf", (tex_time - 10, tex_time - 10))
+            stale, _ = run("figure", 2)
+            assert not stale["checks"] and "modified after" in stale["errors"][0]
+            os.utime(root / "main.pdf", (tex_time, tex_time))
+            data, md = run("figure", 0)
             rows = [x for x in data["raw_findings"] if "chart.pdf" in x.get("location", "")]
             flag = next(x for x in rows if x["rule"] == "FG.raster_wrapped")
             tier = "INFO" if appendix else "FAIL"
             assert flag["severity"] == tier
             assert all(x["zone"] == ("appendix" if appendix else "main")
-                       and x["blocks_gate"] == (not appendix) for x in rows)
+                       and not x["blocks_gate"] for x in rows)
             line = next(s for s in md.splitlines() if s.startswith("- ") and "FG.raster_wrapped" in s)
-            assert ("**Good**" if appendix else "**Needs Revision**") in line
+            assert ("**Good**" if appendix else "**Can Be Improved**") in line
+            raster = next(x for x in data["checks"] if x["id"] == "FG.raster_wrapped")
+            assert raster["priority"] == "Mid" and not raster["blocks_gate"]
             assert ("Appendix" in next(x["where"] for x in data["checks"] if x["id"] == "FG.raster_wrapped")) == appendix
             if appendix:
                 assert flag["raw_severity"] == "FAIL" and all(x["severity"] == "INFO" for x in rows)
                 assert all("FAIL" not in s for s in md.splitlines() if "FG.raster_wrapped" in s)
 
 
-def test_v12_joint_gate():
+        (root / "main.log").write_text("! Emergency stop.\n")
+        failed, _ = run("zlab", 1)
+        assert [x["id"] for x in failed["checks"] if x["blocks_gate"]] == ["IN.compile"]
+
+
+def test_review_scope():
+    for name, scope, key in [
+        ("icml2023_436c1c9e08", "all", "sent_num_burst_rate"),
+        ("icml2022_oral_ene22a", "two_col_ai", "sent_concept_overload_pct"),
+    ]:
+        pdf = ROOT / "data/corpus_pdfs" / (name + ".pdf")
+        if not pdf.exists():
+            continue
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "report.json"
+            subprocess.run([sys.executable, "-m", "paper_lint.cli", str(pdf), "--strict", "--all",
+                            "--slice", scope, "--json", str(out), "--out", str(out.with_suffix(".md"))],
+                           cwd=ROOT, check=True, timeout=90)
+            report = json.loads(out.read_text())
+            stats = json.loads((ROOT / "paper_lint/data/ref_stats.json").read_text())
+            row, = compare_against_reference({key: report["raw_metrics"][key]}, stats, scope)
+            assert row["value"] == 0 and row["status"] == "PASS" and not row["is_extreme"]
+            assert_flat(report)
+            assert not any(x["blocks_gate"] for x in report["checks"])
+
+    # Same typeset body, with source-level table lines and a figure label in either zone.
+    pdf = ROOT / "data/corpus_pdfs/acl_2022_acl_long_110.pdf"
+    if pdf.exists():
+        paper = parse_paper_pdf(pdf)
+        with tempfile.TemporaryDirectory() as td:
+            tex = Path(td) / "main.tex"
+            for appendix in (True, False):
+                tex.write_text(r"\documentclass{article}\begin{document}" + "\n"
+                               + ("\\appendix\n" if appendix else "")
+                               + r"\begin{tabular}{c|c}\multicolumn{2}{|c}{Scores}\end{tabular}" + "\n"
+                               + r"\begin{figure}\caption{Flow}\label{fig:flow}\end{figure}\end{document}")
+                rows = [x for x in run_zlab_checks(paper, tex_path=tex)["findings"] if x["rule"] in {"FG.1","FG.3"}]
+                assert [x["rule"] for x in rows] == ["FG.1", "FG.1", "FG.3"]
+                assert all(x["zone"] == ("appendix" if appendix else "main") and
+                           x["severity"] == ("INFO" if appendix else "FAIL") and
+                           not x["blocks_gate"] and "main.tex:" in x["source_loc"] for x in rows)
+        paper.n_references = 0
+        assert any(x["rule"] == "C.3" and x["severity"] == "WARN" for x in run_zlab_checks(paper)["findings"])
+
+
+def test_v13_feature_status():
     import csv
-    from paper_lint.writing_lint.reference import evaluate_orthogonal_families, joint_gate
+    from paper_lint.checks import WRITING, writing_checks
+    from paper_lint.writing_lint.reference import UPPER_ONLY
+    from types import SimpleNamespace
 
     stats = json.loads((ROOT / "paper_lint/data/ref_stats.json").read_text())
-    calibration = stats["meta"]["orthogonal_gate_calibration"]
-    assert calibration["max_extreme_outliers"] == 9
-    assert calibration["joint_pass_count"] == 117 and calibration["n_papers"] == 149
-    assert calibration["joint_pass_rate_pct"] == 78.52
-    assert calibration["extreme_quantiles"] == {"p50": 5, "p75": 7, "p90": 11, "p95": 11.599999999999994, "p100": 24}
-    assert sum(calibration["extreme_hist"].values()) == 149
+    assert "orthogonal_gate_calibration" not in stats["meta"]
     with (ROOT / "data/ref_papers_metrics.csv").open() as stream:
         rows = list(csv.DictReader(stream))
-    # Replay real measurements against the frozen distribution used at inference.
-    observed = set()
-    for row in rows:
-        metrics = {k: float(v) for k, v in row.items() if k in stats["all"] and v}
+    assert len(rows) == 149
+    for r in rows:
+        metrics = {k: float(v) for k, v in r.items() if k in stats["all"] and v}
         comparisons = compare_against_reference(metrics, stats)
-        fam = evaluate_orthogonal_families(comparisons)
-        gate = joint_gate(fam, stats)
-        count = sum(x["mode"] == "fidelity" and x["is_extreme"] for x in comparisons)
-        assert count == fam["n_extreme_total"]
-        assert gate["joint_pass"] == (count <= 9 and fam["n_families_fail"] <= 2)
-        if fam["n_families_fail"] <= 2:
-            observed.add(count)
-    assert 9 in observed and 10 in observed, observed
-
+        for x in comparisons:
+            if x["mode"] != "fidelity":
+                continue
+            value = x["value"]
+            both = x["key"] not in UPPER_ONLY and not x["zero_inflated"]
+            expected = ("FAIL" if value > x["p95"] or (both and value < x["p5"]) else
+                        "WARN" if value > x["p90"] or (both and value < x["p10"]) else "PASS")
+            assert x["status"] == expected
     pdf = ROOT / "data/corpus_pdfs/acl_2020_acl_main_465.pdf"
     if pdf.exists():
         with tempfile.TemporaryDirectory() as td:
             md, output = Path(td) / "paper.md", Path(td) / "paper.json"
-            run = subprocess.run(
-                [sys.executable, "-m", "paper_lint.cli", str(pdf), "--strict", "--out", str(md), "--json", str(output)],
-                cwd=ROOT, capture_output=True, text=True, timeout=45,
-            )
+            cmd = [sys.executable, "-m", "paper_lint.cli", str(pdf), "--strict", "--out", str(md), "--json", str(output)]
+            run = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=45)
             report = json.loads(output.read_text())
-            gate = report["text_stats"]["orthogonal_families"]
-            assert gate["n_families_fail"] <= 2 and gate["extreme_limit_exceeded"]
-            assert run.returncode == 1 and report["verdict"]["status"] == "Needs Revision", run
-            assert "EXTREME" in md.read_text() and "n=149" in md.read_text()
+            assert_flat(report)
+            assert sum(x["is_extreme"] for x in report["text_stats"]["comparisons"]) > 9
+            assert run.returncode == 0 and not any(x["blocks_gate"] for x in report["checks"]), run
+            assert "n=149" in md.read_text() and "Verdict" not in md.read_text()
+            run = subprocess.run(cmd + ["--page-limit", "1"], cwd=ROOT, capture_output=True, text=True, timeout=45)
+            hard = [x for x in json.loads(output.read_text())["checks"] if x["blocks_gate"]]
+            assert run.returncode == 1 and len(hard) == 1 and hard[0]["id"] == "IN.page_limit"
+            assert hard[0]["status"] == "Needs Revision" and hard[0]["priority"] == "High"
 
 
 def test_v13_tail_policy():
-    from paper_lint.checks import CORE, GOOD, IMPROVE, writing_checks
-    from paper_lint.writing_lint.reference import UPPER_ONLY, evaluate_orthogonal_families, joint_gate
+    from paper_lint.checks import GOOD, IMPROVE, REVISION, writing_checks
+    from paper_lint.writing_lint.reference import UPPER_ONLY
 
     stats = json.loads((ROOT / "paper_lint/data/ref_stats.json").read_text())
     pdf = ROOT / "data/corpus_pdfs/acl_2022_acl_long_110.pdf"
-    excluded = {"nodet_sent_pct", "semicolon_per_1000w", "fig_subpanels_mean", "display_eq_per_main_page",
-                "method_word_share_pct", "eval_word_share_pct"}
-    assert not CORE.intersection(excluded)
-    assert {"word_lm_h2", "word_lm_sent_sd", "prose_zlib_2k", "para_words_std", "mattr_100",
-            "fw_bigram_sim_pct", "infinitive_to_per_1000w", "echo_delta_pct"} <= CORE
+    assert {"sent_num_burst_rate", "sent_concept_overload_pct", "contrastive_frame_per_1000w"} <= UPPER_ONLY
     for key in UPPER_ONLY:
-        low = compare_against_reference({key:0}, stats)[0]
+        low, = compare_against_reference({key: 0}, stats)
         assert low["status"] in {"PASS", "INFO"} and not low["is_extreme"], key
     if pdf.exists():
         paper = parse_paper_pdf(pdf)
@@ -1562,26 +1616,26 @@ def test_v13_tail_policy():
             hits = [x for x in run_zlab_checks(paper)["findings"] if x["rule"] == "S.2"]
             assert bool(hits) == (n > 24), hits
 
-        def polished(key, value):
+        def feature(key, value):
             comparisons = compare_against_reference({key:value}, stats)
-            gate = evaluate_orthogonal_families(comparisons)
-            gate.update(joint_gate(gate, stats))
-            ts = dict(slice="all", comparisons=comparisons, evidence={}, orthogonal_families=gate)
-            return list(writing_checks(paper, ts, stats, True))
+            row, = writing_checks(paper, dict(comparisons=comparisons, evidence={}))
+            assert not row["blocks_gate"]
+            return row
 
-        for key in UPPER_ONLY:
-            row, = polished(key, 0)
-            assert row["status"] == GOOD and "≤P85" in row["value_and_range"]
-            high, = polished(key, stats["all"][key]["max"] + 1)
-            assert high["status"] == IMPROVE and high["blocks_gate"]
-        for key in excluded:
-            assert not polished(key, 0)
+        for key in UPPER_ONLY - {"unexplained_acronym_rate"}:
+            row = feature(key, 0)
+            assert row["status"] == GOOD and "≤P90" in row["criterion"]
+            assert feature(key, stats["all"][key]["max"] + 1)["status"] == REVISION
+        for key in ("para_words_std", "sent_len_std", "mattr_100", "word_lm_h2", "para_local_coherence"):
+            for q, status in [(5, IMPROVE), (10, GOOD), (90, GOOD), (95, IMPROVE)]:
+                assert feature(key, stats["all"][key][f"p{q}"])["status"] == status
+            assert feature(key, stats["all"][key]["min"] - 1)["status"] == REVISION
 
 
 def test_v13_corpus_and_checks():
     import hashlib
     import csv
-    from paper_lint.checks import WRITING, verdict, GOOD, REVISION, IMPROVE, INCOMPLETE
+    from paper_lint.checks import WRITING, GOOD, IMPROVE, HIGH_FEATURES
     from paper_lint.writing_lint import METRIC_SPECS
 
     specs = " ".join(WRITING.values()).split()
@@ -1606,12 +1660,9 @@ def test_v13_corpus_and_checks():
         assert [r["id"] for r in csv.DictReader(stream)] == [p["id"] for p in manifest]
     with (ROOT / "data/ref_semantic_metrics.csv").open() as stream:
         assert [r["id"] for r in csv.DictReader(stream)] == [p["id"] for p in manifest]
-    for statuses, errors, expected, strict, polish in [
-        ([GOOD], [], GOOD, 0, 0), ([IMPROVE, GOOD], [], IMPROVE, 0, 1),
-        ([IMPROVE, REVISION], [], REVISION, 1, 1), ([], ["missing"], INCOMPLETE, 2, 2)
-    ]:
-        v = verdict([dict(status=s) for s in statuses], errors)
-        assert (v["status"], v["exit_code_strict"], v["exit_code_polish"]) == (expected, strict, polish)
+    counts = stats["local"]["phrase_papers"]
+    assert len(counts) == 105 and counts["of the"] == 135 and counts["in the"] == 106
+    assert counts.get("so that", 0) == 0 and len(HIGH_FEATURES) == 14
     pdf = ROOT / "data/corpus_pdfs/acl_2022_acl_long_110.pdf"
     if pdf.exists():
         with tempfile.TemporaryDirectory() as td:
@@ -1620,9 +1671,11 @@ def test_v13_corpus_and_checks():
             subprocess.run(cmd + ["--strict"], cwd=ROOT, check=True, timeout=90)
             data = json.loads(out.read_text())
             assert_flat(data)
-            assert 40 <= len(data["checks"]) <= 55 and data["verdict"]["status"] == IMPROVE
+            # The reference PDF has 55 original rows plus one measured, in-range table check.
+            assert len(data["checks"]) == 56 and data["summary"]["high"] > 0
+            assert next(x for x in data["checks"] if x["id"] == "table_row_parens")["status"] == GOOD
             assert data["paper"]["sha256"] == hashlib.sha256(pdf.read_bytes()).hexdigest()
-            assert "Layer" not in md.read_text() and "**Good**" not in md.read_text()
+            assert "Layer" not in md.read_text() and "**Good**" in md.read_text()
             checks = {x["id"]:x for x in data["checks"]}
             assert checks["FG.shadow_gradient"]["status"] in {GOOD, IMPROVE}
             assert "ACL P" in checks["FG.font_size"]["value_and_range"]
@@ -1630,12 +1683,19 @@ def test_v13_corpus_and_checks():
             assert "naming_two_word_share" in checks and "bits" in checks["naming_rarest_labels"]["where"]
             assert "p." in checks["local_phrase_burst"]["where"]
             assert not any(x["blocks_gate"] for x in checks.values())
-            run = subprocess.run(cmd + ["--polish","--all","--compare-prev",str(out)], cwd=ROOT, timeout=90)
-            assert run.returncode == 1
-            assert "P15–P85" in md.read_text() and "**Good**" in md.read_text()
+            assert checks["FG.font_size"]["priority"] == "High"
+            assert checks["local_phrase_burst"]["priority"] == "Mid"
+            assert all(counts.get(q[1], 0) < .05 * 149 for q in data["raw_metrics"]["local_phrase_burst"])
+            assert all(x["priority"] == "High" for x in checks.values() if x["title"] in HIGH_FEATURES)
+            run = subprocess.run(cmd + ["--all", "--compare-prev", str(out)], cwd=ROOT, timeout=90)
+            assert run.returncode == 0
+            text = md.read_text()
+            assert "<details>" not in text and "P15–P85" not in text and "Verdict" not in text
             result = json.loads(out.read_text())
-            assert result["diff_prev"]["metrics"] == {}
-            assert all(x["blocks_gate"] == (x["status"] != GOOD) for x in result["checks"])
+            assert result["diff_prev"] == {"metrics": {}, "counts": dict(high=0, mid=0, good=0)}
+            assert result["checks"] == data["checks"]
+            for row in data["checks"]:
+                assert row["criterion"] in text and row["suggestion"] in text
 
 
 def test_v13_pdf_localization():
@@ -1698,6 +1758,25 @@ def semantic_regressions():
     paras = [("Method", 1, sentences[:82], " ".join(sentences[:82]))]
     first = measure(paras)
     assert first == measure(paras) and first[0]["scibert_all_verb_surp_p90"] > 0
+    from paper_lint.semantic_lint.model import verb_evidence
+    assert verb_evidence(*first)["spacy_inanim_trans_pct"] == []
+    acl = ROOT / "data/corpus_pdfs/acl_2022_acl_long_110.pdf"
+    if acl.exists():
+        paper = parse_paper_pdf(acl)
+        assert caption_hits(paper, nlp) == ["Figure 8 p.9 “Action-level probability calibration plot”"]
+        split = [c for c in paper.captions if "P REFIX T O G RAPH" in c.text]
+        assert len(split) >= 3 and all("PREFIXTOGRAPH" in c.semantic_text for c in split)
+    text = ["The model predicts the next token from its context.",
+            "We compare the measured scores across the two tasks.",
+            "The estimates converge slowly as the sample size increases."]
+    metrics, verbs = measure([("Results", 1, text, " ".join(text))])
+    e = verb_evidence(metrics, verbs)
+    assert e["spacy_inanim_trans_pct"] and e["scibert_inanim_verb_surp_mean"]
+    assert all(v["inanim"] and v["trans"] for v in e["spacy_inanim_trans_pct"])
+    assert all(v["inanim"] and "surp" in v for v in e["scibert_inanim_verb_surp_mean"])
+    assert all(v["surp"] > 8 for v in e["scibert_all_verb_hi8_pct"])
+    assert all(v["surp"] >= metrics["scibert_all_verb_surp_p90"] for v in e["scibert_all_verb_surp_p90"])
+    assert len(e["spacy_verb_mattr50"]) == 2
     caps = [CaptionItem(kind, "4", "main_core", 2, "Startup rule-following pilot.", (1,1,2,2))
             for kind in ("figure","table")]
     assert caption_hits(SimpleNamespace(captions=caps), nlp) == [
@@ -1706,12 +1785,13 @@ def semantic_regressions():
 
 if __name__ == "__main__":
     test_v13_tail_policy()
+    test_review_scope()
     test_v13_corpus_and_checks()
     test_v13_pdf_localization()
     if "--semantic" in sys.argv:
         semantic_regressions()
     test_v12_diagnostic_scope()
-    test_v12_joint_gate()
+    test_v13_feature_status()
     test_v12_layout_and_figure_diagnostics()
     test_v12_parser_and_cli()
     test_numbers_and_citations_anti_evasion()

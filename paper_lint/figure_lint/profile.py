@@ -90,17 +90,17 @@ def profiles(paper, refs, emit):
             clip = pm.Rect(f.bbox) & page.rect
             loc = f"Figure {f.caption_num}, p.{f.page}, crop {tuple(round(x, 1) for x in clip)}"
             metrics = dict(words=f.n_words, numbers=f.n_numbers, dot_abbrevs=len(f.dot_abbrs))
-            if sum(v > np.percentile(refs[k], 95) for k, v in metrics.items()) >= 2:
-                emit(
-                    "FG.text_overload",
-                    "WARN",
-                    metrics,
-                    refs,
-                    "single figure",
-                    "Two or more counts above P95",
-                    "Labels and numbers compete for attention before readers can see the comparison.",
-                    loc,
-                )
+            overloaded = sum(v > np.percentile(refs[k], 95) for k, v in metrics.items()) >= 2
+            emit(
+                "FG.text_overload",
+                "WARN" if overloaded else "INFO",
+                metrics,
+                refs,
+                "single figure",
+                "Two or more counts above P95",
+                "Labels and numbers compete for attention before readers can see the comparison.",
+                loc,
+            )
             if clip.is_empty:
                 continue
             paths = [d for d in page.get_drawings() if d["rect"].intersects(clip)]

@@ -915,6 +915,11 @@ def check_tex_pdf_consistency(tex_proj: TexProject, parsed: Any, pdf_path: Path)
 
     # Check if log file is fresh and has compiler-verified undefined refs/cites or multiply-defined labels
     if tex_proj.log_path and tex_proj.log_path.stat().st_mtime >= pdf_mtime - 5.0:
+        log = tex_proj.log_path.read_text(encoding="utf-8", errors="replace")
+        fatal = re.search(r"^! (?:Emergency stop|.*Fatal error occurred|LaTeX Error:).*", log, re.M)
+        if fatal:
+            issues.append(dict(rule="IN.compile", severity="FAIL", category="Integrity",
+                               message=fatal.group(), location=tex_proj.log_path.name))
         if tex_proj.log_undef_refs:
             issues.append({
                 "rule": "AP.4",
