@@ -935,6 +935,149 @@ def test_v110_r4_r5_visual_and_semantic_regressions():
             assert "FG.card_style" in rules, f"Missed diagram left-accent card bars: {res['zlab_fig_flags']}"
 
 
+def test_r9_float_boundaries():
+    import pymupdf as pm
+    from paper_lint.pdf_parser import extract_clean_lines, find_table_and_figure_regions
+
+    with pm.open() as doc:
+        page = doc.new_page(width=612, height=792)
+        page.insert_text((55, 98), "Algorithm 1: Search", fontsize=10)
+        page.insert_text((55, 120), "Select a candidate", fontsize=10)
+        for y in (85, 102, 126):
+            page.draw_line((55, y), (291, y))
+        page.insert_text((55, 144), "The experiment shows a large effect.", fontsize=10)
+        page.insert_text((322, 116), "Independent experiment.", fontsize=10)
+        page.draw_line((55, 158), (291, 158), color=(1, 1, 1))
+        page.draw_line((55, 748), (557, 748))
+        page.insert_text((55, 185), "Table 1: Results", fontsize=10)
+        for y in (194, 215):
+            page.draw_line((55, y), (291, y))
+        boxes, *_ = find_table_and_figure_regions(page, 10, True)
+        body = " ".join(l.text for l in extract_clean_lines(page, 10, True, boxes))
+        assert body.count("experiment") == 2 and "candidate" not in body, body
+
+        page = doc.new_page(width=612, height=792)
+        for i, x in enumerate((75, 325)):
+            page.insert_text((x, 100), f"Table {i+1}: Results", fontsize=10)
+            for y in (110, 130, 150):
+                page.draw_line((x, y), (x + 208, y))
+        page.insert_text((75, 172), "We compare the performance of several methods in 2021.", fontsize=10)
+        _, _, tables, *_ = find_table_and_figure_regions(page, 10, False)
+        assert len(tables) == 2 and tables[0].bbox[2] < tables[1].bbox[0]
+        assert all(t.bbox[3] < 170 for t in tables)
+
+        page = doc.new_page(width=612, height=792)
+        page.insert_text((75, 100), "Table 3: Results", fontsize=10)
+        page.insert_text((75, 125), "We compare the performance of several methods in 2021.", fontsize=10)
+        for y in (145, 160, 175):
+            for x in (75, 185, 295):
+                page.insert_text((x, y), "12.34", fontsize=8)
+        _, _, tables, *_ = find_table_and_figure_regions(page, 10, False)
+        assert not tables, tables
+
+        page = doc.new_page(width=612, height=792)
+        for i in range(7):
+            page.insert_text((80, 115 + 15*i), f"Evaluation of a method {i}", fontsize=9)
+        page.insert_text((370, 162), "Figure 1: Procedure", fontsize=10)
+        _, _, _, figures, _ = find_table_and_figure_regions(page, 10, False)
+        assert len(figures) == 1 and figures[0].n_words == 35, figures
+
+        # A narrow caption can also be under a figure with prose wrapped beside it.
+        page = doc.new_page(width=612, height=792)
+        page.insert_text((360, 115), "Chart labels", fontsize=9)
+        page.insert_text((360, 162), "Figure 2: Results", fontsize=10)
+        page.insert_text((75, 140), "Results\nWe evaluate predictions on new examples.\n"
+                         "The training set contains only earlier samples.", fontsize=10)
+        boxes, *_ = find_table_and_figure_regions(page, 10, False)
+        body = " ".join(l.text for l in extract_clean_lines(page, 10, False, boxes))
+        assert "We evaluate predictions" in body and "Chart labels" not in body, body
+
+
+def test_r9_abstract_and_visibility():
+    import pandas as pd
+    import pymupdf as pm
+    from paper_lint.figure_lint.checker import DEFAULT_REF_CSV, lint_one_figure_pdf
+
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "paper.pdf"
+        with pm.open() as doc:
+            page = doc.new_page()
+            page.insert_text((65, 70), "Anonymous Authors", fontsize=10)
+            page.insert_text((65, 84), "Example University", fontsize=10)
+            lines = ["We study the effect of additional training on performance across tasks.",
+                     "Our sample includes students from the university who participated in the study.",
+                     "We estimate the effect using a model that accounts for differences in experience.",
+                     "The results show a consistent improvement across groups in the following years:",
+                     "2019, 2020, 2021, 2022."]
+            page.insert_text((65, 114), "\n".join(lines), fontsize=10)
+            page.insert_text((65, 212), "1 Introduction", fontsize=14)
+            page.insert_text((65, 235), "We study the training data in more detail.", fontsize=10)
+            doc.save(path)
+        abstract = parse_paper_pdf(path).abstract_text
+        assert "the university" in abstract and abstract.endswith("2022."), abstract
+        assert "Authors" not in abstract and "Example" not in abstract
+
+        chart = Path(td) / "chart.pdf"
+        with pm.open() as doc:
+            page = doc.new_page(width=300, height=150)
+            pix = pm.Pixmap(pm.csRGB, pm.IRect(0, 0, 300, 150), False)
+            pix.clear_with(255)
+            pix.set_rect(pm.IRect(10, 100, 280, 120), (20, 80, 180))
+            page.insert_image(page.rect, pixmap=pix)
+            page.insert_text((20, 35), "Hidden performance labels", color=(1, 1, 1))
+            page.insert_text((20, 60), "Calibration", color=(.96, .96, .96))
+            doc.save(chart)
+        result = lint_one_figure_pdf(chart, 4, "Performance plot", pd.read_csv(DEFAULT_REF_CSV))
+        assert result["text_chars"] == 0
+        assert any(f["rule"] == "FG.raster_wrapped" and f["severity"] == "FAIL" for f in result["zlab_fig_flags"])
+        assert "Calibration" in [x["text"] for x in result["low_contrast_labels"]]
+
+
+def test_r9_reference_and_missing_data():
+    import shutil
+    import csv
+
+    key = "paren_char_share_pct"
+    stats = json.loads((ROOT / "paper_lint/data/ref_stats.json").read_text())
+    ref = stats["acl_award"][key]
+    for val, status in [(ref["p2"], "FAIL"), (ref["p5"] - .0001, "FAIL"), (ref["p5"], "WARN"),
+                        (ref["p10"], "PASS"), (ref["p90"], "PASS"), (ref["p95"], "WARN"),
+                        (ref["p95"] + .0001, "FAIL"), (ref["p98"], "FAIL")]:
+        row = compare_against_reference({key: val}, stats, "acl_award")[0]
+        assert row["status"] == status and row["value"] == val
+        assert row["is_extreme"] == (val <= ref["p2"] or val >= ref["p98"])
+
+    table_pdf = ROOT / "data/corpus_pdfs/neurips2020_oral_a9afc924.pdf"
+    if table_pdf.exists():
+        with tempfile.TemporaryDirectory() as td:
+            report = Path(td) / "report.md"
+            subprocess.run([sys.executable, "-m", "paper_lint.cli", str(table_pdf), "--out", str(report)],
+                           cwd=ROOT, check=True, timeout=45)
+            p90 = stats["all"]["table_row_paren_max_words"]["p90"]
+            assert f"pre-2022 P90={p90:g}w" in report.read_text()
+
+    pdf = ROOT / "data/corpus_pdfs/acl_2020_emnlp_main_326.pdf"
+    if pdf.exists():
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            copy = root / "renamed.pdf"
+            shutil.copyfile(pdf, copy)
+            report = root / "report.json"
+            args = [sys.executable, "-m", "paper_lint.cli", str(copy), "--strict", "--json", str(report)]
+            subprocess.run(args, cwd=ROOT, check=True, timeout=45)
+            ts = json.loads(report.read_text())["text_stats"]
+            assert ts["orthogonal_families"]["n_families_fail"] == 1
+            with (ROOT / "data/ref_papers_metrics.csv").open() as stream:
+                expected = next(r for r in csv.DictReader(stream) if r["id"] == pdf.stem)
+            for k in ("unseen_bigram_per_1000w", "word_lm_h2", "word_lm_sent_sd", "vocab_surprisal_loo"):
+                assert ts["metrics"][k] == float(expected[k])
+            shutil.copytree(ROOT / "paper_lint", root / "paper_lint",
+                            ignore=shutil.ignore_patterns("__pycache__", "ref_word_lm.txt.gz"))
+            result = subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=45)
+            assert result.returncode == 2 and "ref_word_lm.txt.gz" in result.stderr, result.stderr
+            assert json.loads(report.read_text())["verdict"]["status"] == "INCOMPLETE"
+
+
 if __name__ == "__main__":
     test_numbers_and_citations_anti_evasion()
     test_citations_narrative_and_laundry()
@@ -953,4 +1096,7 @@ if __name__ == "__main__":
     test_redteam_r7_regressions()
     test_redteam_r8_regressions()
     test_v110_r4_r5_visual_and_semantic_regressions()
+    test_r9_float_boundaries()
+    test_r9_abstract_and_visibility()
+    test_r9_reference_and_missing_data()
     print("ALL TESTS PASSED!")

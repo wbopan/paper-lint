@@ -203,15 +203,13 @@ def vector_features(page: pymupdf.Page, clip: pymupdf.Rect, scale: float) -> dic
                 n = len(t)
                 nch += n
                 visible_txt_parts.append(t)
-                # Keep horizontal visible text spans (>=2 chars) for outer-ring RGB luminance contrast check
-                dx_dir, dy_dir = l.get("dir", (1.0, 0.0))
-                if len(t) >= 2 and abs(dx_dir) >= 0.95 and abs(dy_dir) <= 0.25:
-                    contrast_spans.append({
-                        "text": t,
-                        "bbox": (float(sr.x0), float(sr.y0), float(sr.x1), float(sr.y1)),
-                        "size": float(s["size"]),
-                        "color": int(s.get("color", 0)),
-                    })
+                # Include individual glyphs and rotated labels in visibility checks.
+                contrast_spans.append({
+                    "text": t,
+                    "bbox": tuple(sr),
+                    "size": float(s["size"]),
+                    "color": int(s.get("color", 0)),
+                })
                 sizes += [s["size"] * scale] * n
                 fams[font_family(s["font"])] += n
                 if is_bold(s):
@@ -292,19 +290,20 @@ def check_ring_text_contrast(
     scale: float,
     min_ratio: float = 3.0,
 ) -> dict[str, Any]:
-    """Check WCAG sRGB luminance contrast of horizontal text labels against a 0.25em outer RGB ring.
+    """Check WCAG sRGB luminance contrast of text labels against a 0.25em outer RGB ring.
 
     Calibrated on 513 pre-2022 figures (19,107 spans): P10=0, P50=0, P90=0 low-contrast rate.
     Catches pale labels such as white-on-gold (~2.15:1) or light-orange-on-white (~2.95:1) without
     glyph-pixel contamination inside the text bbox.
     """
     if not spans:
-        return {"n_measurable": 0, "n_low_contrast": 0, "low_contrast_labels": []}
+        return {"n_low_chars": 0, "n_measurable": 0, "n_low_contrast": 0, "low_contrast_labels": []}
     im = np.asarray(img.convert("RGB"), dtype=np.uint8)
     H, W, _ = im.shape
     zoom = DPI / 72.0 * scale
     ox, oy = clip_origin
     measurable = 0
+    low_chars = 0
     flagged: list[dict[str, Any]] = []
 
     for sp in spans:
@@ -343,13 +342,14 @@ def check_ring_text_contrast(
         fg = np.array([(c_int >> 16) & 255, (c_int >> 8) & 255, c_int & 255], dtype=np.int32)
         box_flat = box.reshape(-1, 3).astype(np.int32)
         fg_match = float((np.max(np.abs(box_flat - fg), axis=1) <= 20).mean())
-        if bg_frac < 0.35 or fg_match < 0.01 or int(np.max(np.abs(fg - bg))) <= 20:
+        if bg_frac < 0.35 or fg_match < 0.01:
             continue
         measurable += 1
         l1 = _srgb_rel_lum(fg)
         l2 = _srgb_rel_lum(bg)
         ratio = max(l1, l2) / min(l1, l2)
         if ratio < min_ratio:
+            low_chars += len(sp["text"])
             flagged.append({
                 "text": sp["text"],
                 "pos_pt": (round(x0_pt, 1), round(y0_pt, 1)),
@@ -360,6 +360,7 @@ def check_ring_text_contrast(
 
     flagged.sort(key=lambda d: (d["contrast"], d["text"]))
     return {
+        "n_low_chars": low_chars,
         "n_measurable": measurable,
         "n_low_contrast": len(flagged),
         "low_contrast_labels": flagged[:12],

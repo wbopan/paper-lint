@@ -27,14 +27,11 @@ from .report import render_markdown_report, sanitize_for_json, write_reports
 from .tex_utils import TexProject, load_tex_project
 from .writing_lint import (
     compare_against_reference,
-    compute_bigram_novelty,
-    compute_core_term_variants,
-    compute_corpus_lexical_rarity,
     evaluate_orthogonal_families,
     extract_text_metrics,
     load_word_lm,
-    score_word_lm,
 )
+from .writing_lint.reference import add_corpus_metrics, pdf_digest
 from .zlab_lint import run_zlab_checks
 
 PKG_DATA_DIR = Path(__file__).resolve().parent / "data"
@@ -120,6 +117,8 @@ def compute_verdict(
     # 1. Execution & integrity blockers
     if coverage["pillars_error"]:
         blockers.append(f"Pillar execution error: {', '.join(coverage['pillars_error'])}")
+        if ts_block.get("error"):
+            blockers.append(ts_block["error"])
     if not parsed.parse_integrity_ok:
         for e in parsed.parse_integrity_errors:
             blockers.append(f"Parse integrity failure: {e}")
@@ -304,9 +303,11 @@ def lint_paper(
         "evidence": {},
     }
     if "writing" in active:
-        if not ref_stats_path.exists():
+        required = (ref_stats_path, ref_vocab_path, ref_bigrams_path, ref_word_lm_path)
+        missing = [p.name for p in required if not p.is_file()]
+        if missing:
             ts_block["status"] = "ERROR"
-            ts_block["error"] = f"Missing pre-2022 baseline file: {ref_stats_path}"
+            ts_block["error"] = "Missing pre-2022 baseline files: " + ", ".join(missing)
             pillars_error.append("writing")
         elif not parsed.parse_integrity_ok:
             ts_block["status"] = "INVALID_PARSE"
@@ -315,52 +316,11 @@ def lint_paper(
         else:
             ts_raw = extract_text_metrics(parsed, tex_proj=tex_proj)
             ref_stats = json.loads(ref_stats_path.read_text(encoding="utf-8"))
-            ref_vocab = json.loads(ref_vocab_path.read_text(encoding="utf-8")) if ref_vocab_path.exists() else None
-            ref_bigrams = None
-            if ref_bigrams_path.exists():
-                with gzip.open(ref_bigrams_path, "rt", encoding="utf-8") as gz:
-                    ref_bigrams = json.load(gz)
-
-            if ref_vocab:
-                lr = compute_corpus_lexical_rarity(
-                    ts_raw["evidence"]["lower_word_counts"],
-                    ts_raw["metrics"]["main_words"],
-                    ref_vocab,
-                    is_in_ref_corpus=False,
-                )
-                ts_raw["metrics"].update({
-                    "corpus_rare_word_pct": lr["corpus_rare_word_pct"],
-                    "corpus_unseen_types_per_1000w": lr["corpus_unseen_types_per_1000w"],
-                    "vocab_surprisal_loo": lr["vocab_surprisal_loo"],
-                })
-                ctv = compute_core_term_variants(
-                    ts_raw["evidence"].get("core_noun_mod_counts", {}),
-                    ts_raw["evidence"].get("core_noun_tf", {}),
-                    ref_vocab,
-                    is_in_ref_corpus=False,
-                )
-                ts_raw["metrics"]["tfidf_core_hapax_pct"] = ctv["tfidf_core_hapax_pct"]
-                ts_raw["evidence"]["core_term_variants"] = ctv["core_term_variants"]
-
-            if ref_bigrams:
-                bn = compute_bigram_novelty(
-                    ts_raw["evidence"]["content_bigram_counts"],
-                    ts_raw["metrics"]["main_words"],
-                    ref_bigrams,
-                    is_in_ref_corpus=False,
-                )
-                ts_raw["metrics"].update({
-                    "unseen_bigram_per_1000w": bn["unseen_bigram_per_1000w"],
-                    "unseen_rep_bigram_per_1000w": bn["unseen_rep_bigram_per_1000w"],
-                })
-                ts_raw["evidence"]["top_unseen_bigrams"] = bn["top_unseen_bigrams"]
-
-            if ref_word_lm_path.exists():
-                wlm_data = load_word_lm(ref_word_lm_path)
-                wlm = score_word_lm(ts_raw["evidence"].get("lm_sent_records", []), wlm_data, is_in_ref_corpus=False)
-                ts_raw["metrics"]["word_lm_h2"] = wlm["word_lm_h2"]
-                ts_raw["metrics"]["word_lm_sent_sd"] = wlm["word_lm_sent_sd"]
-                ts_raw["evidence"]["top_surprising_sents"] = wlm["top_surprising_sents"]
+            ref_vocab = json.loads(ref_vocab_path.read_text(encoding="utf-8"))
+            with gzip.open(ref_bigrams_path, "rt", encoding="utf-8") as gz:
+                ref_bigrams = json.load(gz)
+            add_corpus_metrics(ts_raw["metrics"], ts_raw["evidence"], ref_vocab, ref_bigrams,
+                               load_word_lm(ref_word_lm_path), pdf_digest(pdf_path))
 
             # Attach exact file.tex:line source locators to Layer 2 hotspots when TeX is available
             if tex_proj:
@@ -534,6 +494,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[paper-lint ERROR] {e}", file=sys.stderr)
         return 2
 
+    if res["text_stats"].get("status") == "ERROR":
+        print(res["text_stats"]["error"], file=sys.stderr)
     if args.out or args.out_json:
         if args.out:
             write_reports(res, Path(args.out), Path(args.out_json) if args.out_json else None)

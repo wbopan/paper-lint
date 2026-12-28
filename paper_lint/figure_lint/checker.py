@@ -439,6 +439,8 @@ def lint_one_figure_pdf(
         img = render(page, page.rect, scale, tmp_png)
         f.update(pixel_features(img))
         contrast_res = check_ring_text_contrast(img, contrast_spans, clip_origin, scale, min_ratio=3.0)
+        # Count all low-contrast characters before truncating diagnostic examples.
+        f["text_chars"] -= contrast_res["n_low_chars"]
     finally:
         if os.path.exists(tmp_png):
             os.unlink(tmp_png)
@@ -622,6 +624,7 @@ def lint_one_figure_pdf(
         "n_card_accent_bars": n_card_bars,
         "raster_frac": round(raster_frac, 3),
         "text_chars": text_chars,
+        "low_contrast_chars": contrast_res["n_low_chars"],
         "n_outside": len(outside),
         "n_total": n_compared,
         "outside_metrics": outside,

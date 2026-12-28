@@ -634,10 +634,20 @@ def find_table_and_figure_regions(
 
     # Step 1: get raw blocks (span-filtered for line numbers) to find caption blocks
     td = page_td if page_td is not None else page.get_text("dict")
-    blocks_info = []
+    # MuPDF may group two captions sharing a baseline into one block.
+    text_blocks = []
     for b in td["blocks"]:
         if b["type"] != 0:
             continue
+        lines = b.get("lines", [])
+        if len(lines) > 1 and all(CAPTION_START_RE.match("".join(s["text"] for s in line["spans"]).strip())
+                                  for line in lines):
+            text_blocks.extend({"lines": [line]} for line in lines)
+        else:
+            text_blocks.append(b)
+
+    blocks_info = []
+    for b in text_blocks:
         lines_txt = []
         x0, y0, x1, y1 = 1e9, 1e9, -1e9, -1e9
         sz_c = collections.Counter()
@@ -720,7 +730,7 @@ def find_table_and_figure_regions(
             alg_caps.append(cap)
 
     # Step 2: Detect tables & algorithm boxes using horizontal drawing rules (booktabs / hline / shline)
-    # Only run get_cdrawings() when a table/algorithm caption is present on this page AND PDF isn't a vector-bomb (>10MB)
+    # Only run get_cdrawings() when a float caption is present on this page AND PDF isn't a vector-bomb (>10MB)
     drawings = []
     if tab_caps or alg_caps:
         try:
@@ -734,10 +744,21 @@ def find_table_and_figure_regions(
             drawings = page.get_cdrawings()
     h_rules = []
     min_rule_w = (0.22 * W) if is_two_col else (0.30 * W)
+    min_table_w = 0.15 * W if tab_caps else min_rule_w
     for d in drawings:
         r = pymupdf.Rect(d["rect"])
-        if r.height <= 3.0 and r.width >= min_rule_w:
+        paint = d.get("fill") or d.get("color")
+        opacity = d.get("fill_opacity") if d.get("fill") else d.get("stroke_opacity")
+        if not paint or min(paint) >= 0.98 or opacity == 0:
+            continue
+        if r.height <= 3.0 and r.width >= min_table_w:
             h_rules.append(r)
+
+    def body_block(b):
+        # Numeric paragraphs can look like a row of cells. Look for connected prose.
+        return (b["size"] >= body_sz - 0.6
+                and len(re.findall(r"\b[A-Za-z]{2,}\b", b["first_line"])) >= 7
+                and (b["n_lines"] >= 2 or b["text"].endswith((".", "!", "?"))))
 
     # Group h_rules that share similar x-span and are within vertical distance of a table caption
     used_table_rects: list[pymupdf.Rect] = []
@@ -746,6 +767,14 @@ def find_table_and_figure_regions(
         full_w = (cx1 - cx0) > 0.52 * W or (not is_two_col)
         tx0 = 25 if full_w else (25 if cx1 < mid + 20 else mid - 5)
         tx1 = W - 25 if full_w else (mid + 5 if cx1 < mid + 20 else W - 25)
+        # Split the available horizontal band between captions on the same row.
+        for other in tab_caps:
+            left, top, right, bottom = other.bbox
+            if top < cy1 and bottom > cy0:
+                if right <= cx0:
+                    tx0 = max(tx0, (right + cx0) / 2)
+                elif left >= cx1:
+                    tx1 = min(tx1, (left + cx1) / 2)
         # Never cross above an earlier caption or into a section / References / Appendix heading!
         upper_cap_y = 35.0
         lower_cap_y = H - 35.0
@@ -771,31 +800,35 @@ def find_table_and_figure_regions(
                 or POST_CONCL_RE.match(first_ln)
                 or (SECTION_HEAD_RE.match(first_ln) and (bi["size"] >= body_sz + 0.35 or bi["bold"]))
             )
-            if is_head_blk:
+            if is_head_blk or (body_block(bi) and br.x1 > cx0 and br.x0 < cx1):
                 if br.y1 <= cy0 + 2:
                     upper_cap_y = max(upper_cap_y, br.y1 + 2.0)
                 elif br.y0 >= cy1 - 2:
                     lower_cap_y = min(lower_cap_y, br.y0 - 2.0)
         avail_rules = [
             r for r in h_rules
-            if not any(r.x1 > ut.x0 and r.x0 < ut.x1 and r.y1 >= ut.y0 and r.y0 <= ut.y1 for ut in used_table_rects)
+            if r.width >= min(min_rule_w, 0.8 * (cx1 - cx0))
+            and tx0 <= (r.x0 + r.x1) / 2 <= tx1
+            and r.x0 < cx1 and r.x1 > cx0
+            and not any(r.x1 > ut.x0 and r.x0 < ut.x1 and r.y1 >= ut.y0 and r.y0 <= ut.y1 for ut in used_table_rects)
         ]
         cand_above = [r for r in avail_rules if r.y1 <= cy0 + 8 and r.y0 >= max(upper_cap_y, cy0 - 380) and r.x1 > tx0 + 20 and r.x0 < tx1 - 20]
         cand_below = [r for r in avail_rules if r.y0 >= cy1 - 8 and r.y1 <= min(lower_cap_y, cy1 + 380) and r.x1 > tx0 + 20 and r.x0 < tx1 - 20]
 
         chosen_rules = []
-        if len(cand_above) >= 2:
-            closest_above = max(r.y1 for r in cand_above)
-            if cy0 - closest_above < 45:
-                chosen_rules = cand_above
-        if not chosen_rules and len(cand_below) >= 2:
-            closest_below = min(r.y0 for r in cand_below)
-            if closest_below - cy1 < 45:
-                chosen_rules = cand_below
-        if not chosen_rules and cand_above:
-            chosen_rules = cand_above
-        elif not chosen_rules and cand_below:
-            chosen_rules = cand_below
+        for candidates in (cand_above, cand_below):
+            if len(candidates) < 2:
+                continue
+            def distance(rule):
+                return min(abs(rule.y1 - cy0), abs(rule.y0 - cy1))
+
+            anchor = min(candidates, key=distance)
+            if distance(anchor) >= 45:
+                continue
+            aligned = [r for r in candidates if min(r.x1, anchor.x1) - max(r.x0, anchor.x0) >= 0.70 * max(r.width, anchor.width)]
+            if len(aligned) >= 2:
+                chosen_rules = aligned
+                break
 
         if len(chosen_rules) >= 2:
             ty0 = min(r.y0 for r in chosen_rules) - 4
@@ -823,7 +856,7 @@ def find_table_and_figure_regions(
                     cand_blocks.append(("below", br.y0 - cy1, bi))
             for side in ("below", "above"):
                 sb_ordered = sorted(
-                    [(dist, bi) for sd, dist, bi in cand_blocks if sd == side and (bi["size"] <= body_sz + 0.3) and not CAPTION_START_RE.match(bi["text"])],
+                    [(dist, bi) for sd, dist, bi in cand_blocks if sd == side],
                     key=lambda x: x[0],
                 )
                 # Keep contiguous compact/numeric blocks near caption; break on large vertical gap (>2.6x body_sz)
@@ -833,11 +866,14 @@ def find_table_and_figure_regions(
                 for _, bi in sb_ordered:
                     br = bi["rect"]
                     gap = (br.y0 - prev_edge) if side == "below" else (prev_edge - br.y1)
-                    if tab_b and gap > max_gap:
+                    if (gap > max_gap or bi["size"] > body_sz + 0.3 or body_block(bi)
+                            or CAPTION_START_RE.match(bi["text"])):
                         break
                     if (len(re.findall(r"\d", bi["text"])) >= 4 or bi["size"] < body_sz - 0.5) and len(bi["text"]) < 900:
                         tab_b.append(bi)
                         prev_edge = max(prev_edge, br.y1) if side == "below" else min(prev_edge, br.y0)
+                    else:
+                        break
                 if tab_b:
                     rx0 = min(bi["rect"].x0 for bi in tab_b) - 3
                     ry0 = min(bi["rect"].y0 for bi in tab_b) - 3
@@ -855,30 +891,46 @@ def find_table_and_figure_regions(
     # Step 2b: Exclude bounded algorithm / listing boxes (between horizontal rules) from body prose
     for ac in alg_caps:
         cx0, cy0, cx1, cy1 = ac.bbox
-        full_w = (cx1 - cx0) > 0.52 * W or (not is_two_col)
-        ax0 = 25 if full_w else (25 if cx1 < mid + 20 else mid - 5)
-        ax1 = W - 25 if full_w else (mid + 5 if cx1 < mid + 20 else W - 25)
-        cand_below = [r for r in h_rules if r.y0 >= cy1 - 8 and r.y1 <= min(H - 35.0, cy1 + 420) and r.x1 > ax0 + 20 and r.x0 < ax1 - 20]
-        cand_above = [r for r in h_rules if r.y1 <= cy0 + 8 and r.y0 >= max(35.0, cy0 - 420) and r.x1 > ax0 + 20 and r.x0 < ax1 - 20]
-        chosen_alg = []
-        if len(cand_below) >= 2 and (min(r.y0 for r in cand_below) - cy1) < 40:
-            chosen_alg = cand_below
-        elif len(cand_above) >= 2 and (cy0 - max(r.y1 for r in cand_above)) < 40:
-            chosen_alg = cand_above
-        elif len(cand_below) == 1 and (cand_below[0].y0 - cy1) >= 25:
-            # Classic algorithm2e/algorithmic: top rule above caption, middle rule right under caption, bottom rule at end
-            arect = pymupdf.Rect(min(cx0, cand_below[0].x0) - 4, cy1 - 2, max(cx1, cand_below[0].x1) + 4, cand_below[0].y1 + 4)
-            if arect.height <= 500:
-                exclude_rects.append(arect)
-        if len(chosen_alg) >= 2:
-            arect = pymupdf.Rect(
-                min(r.x0 for r in chosen_alg) - 4,
-                min(r.y0 for r in chosen_alg) - 4,
-                max(r.x1 for r in chosen_alg) + 4,
-                max(r.y1 for r in chosen_alg) + 4,
-            )
-            if arect.height <= 560:
-                exclude_rects.append(arect)
+        # A caption block can include the first few steps. Anchor to its first
+        # line and stop at the first matching rule beyond the caption block.
+        center = (cx0 + cx1) / 2
+        rules = sorted((r for r in h_rules if r.width >= min_rule_w and r.x0 <= center <= r.x1
+                        and 40 < r.y0 <= r.y1 < H - 45
+                        and (not is_two_col or cx1 - cx0 > W * 0.52
+                             or (r.x1 <= mid + 6 if center < mid else r.x0 >= mid - 6))),
+                       key=lambda r: r.y0)
+        for direction in (1, -1):
+            ordered = rules if direction == 1 else rules[::-1]
+            near = [r for r in ordered if cy0 - body_sz <= r.y0 <= cy1 + body_sz]
+            if not near:
+                continue
+            start = near[-1]
+            if direction == 1 and start.y0 >= cy1 - 3 and len(near) >= 3:
+                start = near[-2]
+            end = next((r for r in ordered if
+                        (r.y0 > max(start.y1 + 3, cy1 - 3) if direction == 1
+                         else r.y1 < min(start.y0 - 3, cy0 - 3))), None)
+            if (end is None or abs(end.y0 - start.y0) > 420
+                    or abs(end.x0 - start.x0) > 6 or abs(end.x1 - start.x1) > 6):
+                continue
+            box = pymupdf.Rect(start.x0, min(start.y0, end.y0), start.x1, max(start.y1, end.y1))
+            if any(c is not ac and box.intersects(c.bbox) for c in captions) or any(
+                    box.intersects(t) for t in used_table_rects):
+                continue
+            blocks = [b for b in blocks_info if box.intersects(b["rect"]) and b["text"] != ac.text]
+            if not blocks or any(body_block(b) and not re.search(r"[←∼∈]", b["text"])
+                                 and not re.match(r"^(?:\d+:|Input:|Output:)", b["text"]) for b in blocks):
+                continue
+            # Disconnected material is unsafe to classify as one code block.
+            edge = max(box.y0, cy1) if direction == 1 else box.y0
+            for b in sorted(blocks, key=lambda b: b["rect"].y0):
+                if b["rect"].y0 - edge > 2 * body_sz:
+                    break
+                edge = max(edge, b["rect"].y1)
+            else:
+                if box.y1 - edge <= 2 * body_sz:
+                    exclude_rects.append(box + (-2, -2, 2, 2))
+                    break
 
     # Detect PyMuPDF raster/vector figure areas (above or beside figure captions) & extract internal text/number/dot-abbr counts
     fig_regions: list[FigureRegion] = []
@@ -909,7 +961,7 @@ def find_table_and_figure_regions(
         frect = pymupdf.Rect(fx0, top_y + 1, fx1, cy0 - 1)
         has_gfx = False
         if frect.height >= 25:
-            has_gfx = (not drawings and bool(fig_caps)) or any(pymupdf.Rect(d["rect"]).intersects(frect) for d in drawings) or any(
+            has_gfx = any((pymupdf.Rect(d["rect"]) + (-0.5, -0.5, 0.5, 0.5)).intersects(frect) for d in drawings) or any(
                 pymupdf.Rect(im["bbox"]).intersects(frect) for im in page_imgs
             )
         # Side-by-side 1-column figure (e.g. caption in right half beside figure in left half)
@@ -924,9 +976,27 @@ def find_table_and_figure_regions(
                         max(r.x1 for r in hit_imgs), max(r.y1 for r in hit_imgs),
                     )
                     has_gfx = True
-                elif side_probe.height >= 40.0:
-                    frect = side_probe
-                    has_gfx = True
+                else:
+                    # Text-only PDF forms have neither raster images nor paths.
+                    # Grow from overlapping labels to the contiguous stack beside the caption.
+                    labels = [b["rect"] for b in blocks_info if side_x0 <= b["rect"].x0
+                              and b["rect"].x1 <= side_x1 and b["n_lines"] <= 2
+                              and len(b["text"].split()) <= 10 and not body_block(b)
+                              and not CAPTION_START_RE.match(b["text"])]
+                    side = pymupdf.Rect(side_x0, cy0, side_x1, cy1)
+                    hits = [r for r in labels if side.intersects(r)]
+                    if hits:
+                        cluster = pymupdf.Rect(hits[0])
+                        for r in sorted(labels, key=lambda r: max(cy0 - r.y1, r.y0 - cy1, 0)):
+                            if r.y0 <= cluster.y1 + body_sz and r.y1 >= cluster.y0 - body_sz:
+                                cluster |= r
+                        if cluster.height >= 25:
+                            frect = cluster
+                            has_gfx = True
+        # Only fall back to the conventional above-caption region after
+        # checking beside the caption (including for text-only figures).
+        if not drawings and not has_gfx:
+            has_gfx = any(frect.intersects(b["rect"]) for b in blocks_info) or bool(page.get_xobjects())
         if has_gfx and frect.height >= 25:
                 exclude_rects.append(frect)
                 ftoks = []
@@ -1422,21 +1492,21 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
                     cur_run: list[CleanLine] = []
                     for pln in preamble_p1_lines:
                         pt = pln.text.strip()
+                        words = pt.split()
+                        affiliation = re.search(r"\b(?:university|institute|college|laboratory|department|school)\b", pt, re.I)
                         is_meta = (
-                            pln.dom_size >= body_sz + 1.5
-                            or pln.dom_size < body_sz - 2.5
-                            or bool(re.search(r"https?://|@|\b(?:university|institute|college|laboratory|preprint|arxiv:|correspondence|github\.com|huggingface\.co|code:|dataset:)\b|^[†‡*§#]", pt, re.I))
+                            pln.dom_size >= body_sz + 1.5 or pln.dom_size < body_sz - 2.5
+                            or re.search(r"https?://|@|\b(?:preprint|arxiv:|correspondence|github\.com|huggingface\.co|code:|dataset:)\b|^[†‡*§#]", pt, re.I)
+                            or (affiliation and (len(words) < 8 or sum(w.islower() for w in words) < 4))
                         )
-                        pw = pt.split()
-                        alpha_toks = sum(1 for w in pw if any(c.isalpha() for c in w))
-                        is_prose_ln = (not is_meta) and len(pw) >= 4 and (alpha_toks / max(1, len(pw)) >= 0.70)
-                        if is_prose_ln:
-                            cur_run.append(pln)
-                        else:
-                            if len(cur_run) >= 3:
-                                if sum(len(x.text.split()) for x in cur_run) > sum(len(x.text.split()) for x in best_run):
-                                    best_run = cur_run
+                        if cur_run and (is_meta or pln.y0 - cur_run[-1].y1 > body_sz
+                                        or abs(pln.dom_size - cur_run[-1].dom_size) > 0.6):
+                            if len(cur_run) >= 3 and sum(len(x.text.split()) for x in cur_run) > sum(len(x.text.split()) for x in best_run):
+                                best_run = cur_run
                             cur_run = []
+                        # Require a prose opening, then retain short or number-heavy continuations.
+                        if not is_meta and (cur_run or sum(w.islower() for w in words) >= 4):
+                            cur_run.append(pln)
                     if len(cur_run) >= 3 and sum(len(x.text.split()) for x in cur_run) > sum(len(x.text.split()) for x in best_run):
                         best_run = cur_run
                     if best_run and sum(len(x.text.split()) for x in best_run) >= 50 and best_run[-1].text.strip().endswith((".", "!", "?")):

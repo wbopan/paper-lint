@@ -2,7 +2,7 @@
 """Rebuild bundled pre-2022 baselines (ref_stats.json, ref_vocab.json, ref_bigrams.json.gz)
 and data/ref_papers_metrics.csv from pre-2022 Oral/Spotlight/Award/Systems PDFs.
 
-Prints full LOO 9-family orthogonal pass-gate calibration across all valid pre-2022 papers.
+Prints full LOO 8-family orthogonal pass-gate calibration across all valid pre-2022 papers.
 
 Usage:
   python scripts/build_ref_stats.py
@@ -29,18 +29,15 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from paper_lint.writing_lint.reference import add_corpus_metrics, pdf_digest
 from paper_lint.pdf_parser import parse_paper_pdf
 from paper_lint.writing_lint import (
     METRIC_SPECS,
     build_word_lm_data,
     compare_against_reference,
-    compute_bigram_novelty,
-    compute_core_term_variants,
-    compute_corpus_lexical_rarity,
     evaluate_orthogonal_families,
     extract_text_metrics,
     save_word_lm,
-    score_word_lm,
 )
 
 REPO_DATA_DIR = ROOT / "data"
@@ -87,6 +84,7 @@ def _parse_one(item: dict[str, Any]) -> dict[str, Any]:
             "genre": item["genre"],
             "title": item["title"],
             "local_pdf": str(item["local_pdf"]),
+            "digest": pdf_digest(pdf_path),
             "ok": reason is None,
             "drop_reason": reason,
             "warnings": parsed.parse_warnings,
@@ -128,12 +126,13 @@ def compute_group_quantiles(rows: list[dict[str, Any]]) -> dict[str, Any]:
         if len(vals) < 5:
             continue
         arr = np.sort(np.array(vals, dtype=float))
-        p5, p10, p25, p50, p75, p90, p95 = [round(float(np.percentile(arr, q)), 4) for q in (5, 10, 25, 50, 75, 90, 95)]
+        p2, p5, p10, p25, p50, p75, p90, p95, p98 = [round(float(v), 4) for v in np.percentile(arr, [2, 5, 10, 25, 50, 75, 90, 95, 98])]
         out[key] = {
             "n": len(vals),
             "mean": round(float(arr.mean()), 4),
             "std": round(float(arr.std()), 4),
             "min": round(float(arr[0]), 4),
+            "p2": p2, "p98": p98,
             "p5": p5,
             "p10": p10,
             "p25": p25,
@@ -160,12 +159,14 @@ def main() -> None:
     print(f"Parsing {len(papers)} pre-2022 reference PDFs...", flush=True)
 
     parsed_rows = []
-    with concurrent.futures.ProcessPoolExecutor(max_workers=8) as ex:
+    with concurrent.futures.ProcessPoolExecutor(max_workers=4) as ex:
         for r in ex.map(_parse_one, papers):
             parsed_rows.append(r)
 
     valid = [r for r in parsed_rows if r["ok"]]
     dropped = [r for r in parsed_rows if not r["ok"]]
+    for row in dropped:
+        print(f"Dropped {row['id']}: {row['drop_reason']}", flush=True)
     print(f"Parsed OK: {len(valid)}/{len(papers)}, dropped: {len(dropped)} ({collections.Counter(d['drop_reason'] for d in dropped)})", flush=True)
 
     # 1. Build LOO unigram DF table (ref_vocab.json)
@@ -178,7 +179,6 @@ def main() -> None:
         "n_unique_words": len(df_counter),
         "df": dict(df_counter),
     }
-    REF_VOCAB_PATH.write_text(json.dumps(ref_vocab, ensure_ascii=False))
 
     # 2. Build LOO content-word bigram DF table (ref_bigrams.json.gz)
     bg_df = collections.Counter()
@@ -202,31 +202,13 @@ def main() -> None:
         for w in {tok for s in sents for tok in s}:
             lm_tok_df[w] += 1
 
-    # 3. Compute unbiased LOO vocabulary, bigram novelty, core-term, and word-bigram LM metrics per reference paper
+    ref_vocab["pdf_sha256"] = sorted(r["digest"] for r in valid)
+    ref_vocab["lm_token_df"] = {w: lm_tok_df[w] for w in word_lm_data["vocab"]}
+    REF_VOCAB_PATH.write_text(json.dumps(ref_vocab, ensure_ascii=False))
+
+    # 3. Score each reference with its own counts removed.
     for r in valid:
-        lr = compute_corpus_lexical_rarity(
-            r["lower_word_counts"], r["metrics"]["main_words"], ref_vocab, is_in_ref_corpus=True
-        )
-        r["metrics"]["corpus_rare_word_pct"] = lr["corpus_rare_word_pct"]
-        r["metrics"]["corpus_unseen_types_per_1000w"] = lr["corpus_unseen_types_per_1000w"]
-        r["metrics"]["vocab_surprisal_loo"] = lr["vocab_surprisal_loo"]
-
-        bn = compute_bigram_novelty(
-            r["content_bigram_counts"], r["metrics"]["main_words"], ref_bigrams, is_in_ref_corpus=True
-        )
-        r["metrics"]["unseen_bigram_per_1000w"] = bn["unseen_bigram_per_1000w"]
-        r["metrics"]["unseen_rep_bigram_per_1000w"] = bn["unseen_rep_bigram_per_1000w"]
-
-        ctv = compute_core_term_variants(
-            r.get("core_noun_mod_counts", {}), r.get("core_noun_tf", {}), ref_vocab, is_in_ref_corpus=True
-        )
-        r["metrics"]["tfidf_core_hapax_pct"] = ctv["tfidf_core_hapax_pct"]
-
-        wlm = score_word_lm(
-            r.get("lm_sent_records", []), word_lm_data, doc_df_ref=lm_tok_df, is_in_ref_corpus=True
-        )
-        r["metrics"]["word_lm_h2"] = wlm["word_lm_h2"]
-        r["metrics"]["word_lm_sent_sd"] = wlm["word_lm_sent_sd"]
+        add_corpus_metrics(r["metrics"], r, ref_vocab, ref_bigrams, word_lm_data, r["digest"])
 
     slices = {
         "all": valid,
@@ -254,7 +236,7 @@ def main() -> None:
     for sname, srows in slices.items():
         ref_stats[sname] = compute_group_quantiles(srows)
 
-    # 4. Strict Leave-One-Out calibration of the 9-Family Orthogonal Pass Gate (excludes paper i from quantiles!)
+    # 4. Strict Leave-One-Out calibration of the 8-Family Orthogonal Pass Gate (excludes paper i from quantiles!)
     loo_fam_fails = []
     per_fam_fail_counts: collections.Counter[str] = collections.Counter()
     for i, r in enumerate(valid):
@@ -300,26 +282,11 @@ def main() -> None:
     print("8-Family Two-Sided [P5,P95] Gate Calibration (pre-2022):", gate_calib)
 
     if args.compare:
-        valid_ids = {r["id"] for r in valid}
         for spec in args.compare:
             name, path = spec.split("=", 1)
-            in_ref = Path(path).stem in valid_ids
             pp = parse_paper_pdf(path)
             em = extract_text_metrics(pp)
-            lr = compute_corpus_lexical_rarity(em["evidence"]["lower_word_counts"], em["metrics"]["main_words"], ref_vocab, is_in_ref_corpus=in_ref)
-            bn = compute_bigram_novelty(em["evidence"]["content_bigram_counts"], em["metrics"]["main_words"], ref_bigrams, is_in_ref_corpus=in_ref)
-            ctv = compute_core_term_variants(em["evidence"].get("core_noun_mod_counts", {}), em["evidence"].get("core_noun_tf", {}), ref_vocab, is_in_ref_corpus=in_ref)
-            wlm = score_word_lm(em["evidence"].get("lm_sent_records", []), word_lm_data, doc_df_ref=lm_tok_df if in_ref else None, is_in_ref_corpus=in_ref)
-            em["metrics"].update({
-                "corpus_rare_word_pct": lr["corpus_rare_word_pct"],
-                "corpus_unseen_types_per_1000w": lr["corpus_unseen_types_per_1000w"],
-                "vocab_surprisal_loo": lr["vocab_surprisal_loo"],
-                "unseen_bigram_per_1000w": bn["unseen_bigram_per_1000w"],
-                "unseen_rep_bigram_per_1000w": bn["unseen_rep_bigram_per_1000w"],
-                "tfidf_core_hapax_pct": ctv["tfidf_core_hapax_pct"],
-                "word_lm_h2": wlm["word_lm_h2"],
-                "word_lm_sent_sd": wlm["word_lm_sent_sd"],
-            })
+            add_corpus_metrics(em["metrics"], em["evidence"], ref_vocab, ref_bigrams, word_lm_data, pdf_digest(Path(path)))
             cmps = compare_against_reference(em["metrics"], ref_stats, "all")
             fam = evaluate_orthogonal_families(cmps)
             n_f = sum(1 for c in cmps if c["status"] == "FAIL")

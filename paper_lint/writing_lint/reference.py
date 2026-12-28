@@ -12,12 +12,15 @@ Zero hardcoded open-class AI wordlists and zero subjective directional stereotyp
 """
 from __future__ import annotations
 
+import hashlib
 import math
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from .stats import METRIC_SPECS
+from .word_lm import score_word_lm
 
 # 8 orthogonal, zero-blacklist writing-quality families (no collinear duplicates within a family)
 ORTHOGONAL_FAMILIES: list[dict[str, Any]] = [
@@ -183,6 +186,27 @@ def compute_core_term_variants(
     }
 
 
+def pdf_digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def add_corpus_metrics(metrics, evidence, vocab, bigrams, lm, digest):
+    """Use the same document exclusion for calibration, CLI and --compare."""
+    member = digest in vocab["pdf_sha256"]
+    words = metrics["main_words"]
+    metrics.update(compute_corpus_lexical_rarity(evidence["lower_word_counts"], words, vocab, member))
+    metrics.update(compute_bigram_novelty(evidence["content_bigram_counts"], words, bigrams, member))
+    metrics.update(compute_core_term_variants(
+        evidence.get("core_noun_mod_counts", {}), evidence.get("core_noun_tf", {}), vocab, member
+    ))
+    metrics.update(score_word_lm(
+        evidence.get("lm_sent_records", []), lm,
+        doc_df_ref=vocab["lm_token_df"] if member else None, is_in_ref_corpus=member
+    ))
+    for key in ("top_unseen_bigrams", "core_term_variants", "top_surprising_sents"):
+        evidence[key] = metrics.pop(key)
+
+
 def compare_against_reference(
     paper_metrics: dict[str, Any],
     ref_stats: dict[str, Any],
@@ -203,8 +227,8 @@ def compare_against_reference(
             pct = float((arr < fval).mean() * 100.0 + 0.5 * (arr == fval).mean() * 100.0)
             ref_min = float(arr[0])
             ref_max = float(arr[-1])
-            p5 = float(ref.get("p5", np.percentile(arr, 5)))
-            p95 = float(ref.get("p95", np.percentile(arr, 95)))
+            p5 = float(ref["p5"] if "p5" in ref else np.percentile(arr, 5))
+            p95 = float(ref["p95"] if "p95" in ref else np.percentile(arr, 95))
         else:
             pct = float("nan")
             ref_min = float(ref.get("min", ref["p10"]))
@@ -213,51 +237,34 @@ def compare_against_reference(
             p95 = float(ref.get("p95", ref["p90"]))
 
         p10, p25, p50, p75, p90 = ref["p10"], ref["p25"], ref["p50"], ref["p75"], ref["p90"]
+        p2, p98 = ref.get("p2", ref_min), ref.get("p98", ref_max)
+        if vals_sorted and ("p2" not in ref or "p98" not in ref):
+            p2, p98 = map(float, np.percentile(arr, [2, 98]))
         zero_inflated = (p10 <= 0.0 and ref_min >= 0.0)
 
         status = "PASS"
         side = "OK"
         is_extreme = False
 
+        # Midrank is descriptive only. Gate on the same interpolated
+        # thresholds as the report, including ties at the boundaries.
         if mode == "info":
             status = "INFO"
-            if not math.isnan(pct):
-                if zero_inflated:
-                    if fval > p90:
-                        side = "HIGH"
-                elif pct < 10.0:
-                    side = "LOW"
-                elif pct > 90.0:
-                    side = "HIGH"
+            if not zero_inflated and fval < p10:
+                side = "LOW"
+            elif fval > p90:
+                side = "HIGH"
         elif mode == "fidelity":
-            if zero_inflated:
-                # Zero is the normal pre-2022 mode (>=10% of pre-2022 papers equal 0); evaluate 10% upper tail
-                if fval > p90:
-                    status = "FAIL"
-                    side = "HIGH"
-                    is_extreme = (pct >= 98.0 or fval > ref_max)
-                elif fval > p75 and fval > 0.0:
-                    status = "WARN"
-                    side = "HIGH"
-            else:
-                # Pure symmetric two-sided distributional fidelity:
-                #   FAIL:    < P5 or > P95 (exact 5% + 5% = 10% tail budget, zero directional bias)
-                #   WARN:    P5..P10 or P90..P95 (surfaced for polishing & drift observation)
-                #   EXTREME: <= P2 or >= P98 or outside pre-2022 [min, max]
-                if pct < 5.0 or fval < ref_min:
-                    status = "FAIL"
-                    side = "LOW"
-                    is_extreme = (pct <= 2.0 or fval < ref_min)
-                elif pct > 95.0 or fval > ref_max:
-                    status = "FAIL"
-                    side = "HIGH"
-                    is_extreme = (pct >= 98.0 or fval > ref_max)
-                elif pct < 10.0:
-                    status = "WARN"
-                    side = "LOW"
-                elif pct > 90.0:
-                    status = "WARN"
-                    side = "HIGH"
+            if not zero_inflated and fval < p5:
+                status, side = "FAIL", "LOW"
+                is_extreme = fval <= p2
+            elif fval > (p90 if zero_inflated else p95):
+                status, side = "FAIL", "HIGH"
+                is_extreme = fval >= p98
+            elif not zero_inflated and fval < p10:
+                status, side = "WARN", "LOW"
+            elif fval > (p75 if zero_inflated else p90):
+                status, side = "WARN", "HIGH"
 
         rows.append({
             "key": key,
@@ -267,7 +274,8 @@ def compare_against_reference(
             "zero_inflated": zero_inflated,
             "side": side,
             "is_extreme": is_extreme,
-            "value": round(fval, 3),
+            "value": fval,
+            "p2": p2, "p98": p98,
             "ref_n": int(ref.get("n", 0)),
             "min": round(ref_min, 4),
             "p5": round(p5, 4),
@@ -304,7 +312,7 @@ def evaluate_orthogonal_families(comparisons: list[dict[str, Any]]) -> dict[str,
         warns = [c for c in present if c["status"] == "WARN"]
         extremes = [c for c in fails if c.get("is_extreme")]
 
-        # Binomial size normalization across 8 families (keeps LOO <=2 pass rate ~85% on 119 pre-2022 Orals)
+        # Binomial size normalization across 8 families
         need_fails = 3 if len(present) >= 9 else 2
         if len(fails) >= need_fails:
             st = "FAIL"

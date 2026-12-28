@@ -14,7 +14,9 @@ Every run opens with an explicit **Verdict** (`PASS`, `PASS_WITH_WARNINGS`, `NEE
   - **`EXTREME`** (`<=P2` or `>=P98`, or outside pre-2022 `[min, max]`): spotlighted at the top of Layer 3.
   - **`FAIL`** (`<P5` or `>P95` for interior distributions; `>P90` for zero-inflated `P10=0` distributions): counts toward the 8-family orthogonal pass gate.
   - **`WARN`** (`P5–P10` or `P90–P95`; `>P75` for zero-inflated): surfaced explicitly per family for polishing and drift observation.
-  Raw quantiles (`P5/P10/P50/P90/P95`) live inside a collapsed `<details>` table.
+  The gate uses the interpolated quantiles in the report. P5 and P95 are included in the passing interval with warnings, and P10 and P90 are included without warnings for interior distributions. Only failed metrics can be extreme. Midrank describes the observed rank including ties and does not set the thresholds.
+
+Exact reference PDFs are recognized by SHA-256 regardless of filename. The CLI and `--compare` remove their own vocabulary, bigram and language model contributions before scoring against the frozen quantiles. Calibration also omits the held-out paper from the quantiles. Missing required baseline files make the corresponding enabled pillar incomplete (exit 2).
 
 ## Three Offline Pillars + Optional `--llm`
 

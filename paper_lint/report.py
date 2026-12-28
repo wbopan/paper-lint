@@ -365,7 +365,9 @@ def render_markdown_report(result: dict[str, Any]) -> str:
                     + ", ".join(f"`{v}`" for v in cv["variants"])
                 )
         if ev.get("table_long_row_parens"):
-            lines.append("- **Long parenthetical caveats inside table row labels / group headers (>=4 words; pre-2022 P90=2w)** *(move methodological caveats to caption or prose; short ablations like `(+skills)` are fine)*:")
+            p90 = cmp_by_key.get("table_row_paren_max_words", {}).get("p90")
+            baseline = f", pre-2022 P90={p90:g}w" if p90 is not None else ""
+            lines.append(f"- **Long parenthetical caveats inside table row labels / group headers (>=4 words{baseline})** *(move methodological caveats to caption or prose; short ablations like `(+skills)` are fine)*:")
             for lp in ev["table_long_row_parens"][:8]:
                 lines.append(f"  - **{lp['table']} (p.{lp['page']}, {lp['paren_words']}w in parens):** `\"{lp['quote']}\"`")
         lines.append("")
@@ -394,8 +396,8 @@ def render_markdown_report(result: dict[str, Any]) -> str:
             for ex in extremes[:15]:
                 tag = "EXTREME-LOW" if ex["side"] == "LOW" else "EXTREME-HIGH"
                 lines.append(
-                    f"- **`{tag}` (P{ex['percentile']:.0f})** {ex['label']}: **{ex['value']:.2f}** "
-                    f"(pre-2022 min={ex['min']:.2f}, P5={ex['p5']:.2f}, P50={ex['p50']:.2f}, P95={ex['p95']:.2f}, max={ex['max']:.2f})"
+                    f"- **`{tag}` (P{ex['percentile']:.0f})** {ex['label']}: **{ex['value']}** "
+                    f"(pre-2022 min={ex['min']}, P5={ex['p5']}, P50={ex['p50']}, P95={ex['p95']}, max={ex['max']})"
                 )
             lines.append("")
 
@@ -409,7 +411,7 @@ def render_markdown_report(result: dict[str, Any]) -> str:
             else:
                 shown = fm["failing"][:2] if fm["failing"] else fm.get("warning", [])[:2]
                 top_f = "; ".join(
-                    f"{x['label']}: **{x['value']:.2f}** ({x['side']} P{x['percentile']:.0f}, P50={x['p50']:.2f})"
+                    f"{x['label']}: **{x['value']}** ({x['side']} P{x['percentile']:.0f}, P50={x['p50']})"
                     for x in shown
                 )
                 detail_str = top_f or "Within pre-2022 [P10, P90]"
@@ -421,25 +423,25 @@ def render_markdown_report(result: dict[str, Any]) -> str:
                 for x in fm["failing"]:
                     ext_b = " [EXTREME]" if x.get("is_extreme") else ""
                     lines.append(
-                        f"  - `[FAIL {x['side']}{ext_b}]` {x['label']}: **{x['value']:.2f}** "
-                        f"(pre-2022 P5={x['p5']:.2f}, P50={x['p50']:.2f}, P95={x['p95']:.2f}; P{x['percentile']:.0f})"
+                        f"  - `[FAIL {x['side']}{ext_b}]` {x['label']}: **{x['value']}** "
+                        f"(pre-2022 P5={x['p5']}, P50={x['p50']}, P95={x['p95']}; P{x['percentile']:.0f})"
                     )
                 for x in fm.get("warning", []):
                     lines.append(
-                        f"  - `[WARN {x['side']}]` {x['label']}: **{x['value']:.2f}** "
-                        f"(pre-2022 P10={x['p10']:.2f}, P50={x['p50']:.2f}, P90={x['p90']:.2f}; P{x['percentile']:.0f})"
+                        f"  - `[WARN {x['side']}]` {x['label']}: **{x['value']}** "
+                        f"(pre-2022 P10={x['p10']}, P50={x['p50']}, P90={x['p90']}; P{x['percentile']:.0f})"
                     )
         lines.append("")
 
         if ts.get("comparisons"):
             lines.append(f"<details><summary>Full Pre-2022 Metric Comparison Table ({len(ts['comparisons'])} Metrics)</summary>")
             lines.append("")
-            lines.append("| Group | Metric | Paper | P5 | P10 | P50 | P90 | P95 | Ref n | Pct | Side | Status |")
+            lines.append("| Group | Metric | Paper | P5 | P10 | P50 | P90 | P95 | Ref n | Midrank | Side | Status |")
             lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|")
             for r in ts["comparisons"]:
                 st_disp = f"{r['status']}*" if r.get("is_extreme") else r["status"]
                 lines.append(
-                    f"| `{r['group']}` | {r['label']} | {r['value']:.2f} | {r['p5']:.2f} | {r['p10']:.2f} | {r['p50']:.2f} | {r['p90']:.2f} | {r['p95']:.2f} | {r.get('ref_n','-')} | P{r['percentile']:.0f} | {r.get('side','-')} | {st_disp} |"
+                    f"| `{r['group']}` | {r['label']} | {r['value']} | {r['p5']} | {r['p10']} | {r['p50']} | {r['p90']} | {r['p95']} | {r.get('ref_n','-')} | P{r['percentile']:.0f} | {r.get('side','-')} | {st_disp} |"
                 )
             lines.append("")
             lines.append("</details>")
