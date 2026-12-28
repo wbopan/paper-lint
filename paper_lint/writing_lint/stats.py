@@ -1291,12 +1291,14 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
     para_func_word_iqr = round(float(np.percentile(para_func_vals, 75) - np.percentile(para_func_vals, 25)), 2) if len(para_func_vals) >= 4 else np.nan
     sec_func_vals = []
     sec_num_vals = []
+    measured_sections = []
     for sk, stxt in top_secs.items():
         if len(stxt.split()) < 150:
             continue
         snc, _, _ = strip_citations_for_num_count(stxt, paper.citation_style, max_ref_num=paper.n_references)
         saw = re.findall(r"\b[A-Za-z]+\b", snc)
         if len(saw) >= 100:
+            measured_sections.append(top_sec_titles[sk])
             sec_func_vals.append(sum(1 for w in saw if w.lower() in FUNC_WORDS) / len(saw) * 100.0)
             sec_num_vals.append(len(count_data_numbers(stxt, paper.citation_style, max_ref_num=paper.n_references)) / max(1, len(snc.split())) * 100.0)
     sec_func_word_min = round(min(sec_func_vals), 2) if sec_func_vals else np.nan
@@ -1594,6 +1596,20 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
     concl_txt = " ".join(p.text for p in concl_paras)
     concl_nontriv = set(_normalize_nontrivial_nums(count_data_numbers(concl_txt, paper.citation_style, max_ref_num=paper.n_references)))
     abs_concl_shared = sorted(abs_nontriv & concl_nontriv)
+
+    # Retain the actual lines, since the closing paragraph can span pages.
+    shared_lines = {}
+    if abs_concl_shared:
+        shared = set(abs_concl_shared[:15])
+        for part, paras in (("abstract", [p for p in paper.paragraphs if p.zone == "abstract"]),
+                            ("closing", concl_paras)):
+            hits = []
+            for para in paras:
+                for page, line in zip(para.line_pages, para.line_texts):
+                    tokens = re.findall(r"\d+(?:,\d{3})*(?:\.\d+)?", line)
+                    if shared.intersection(_normalize_nontrivial_nums(tokens)):
+                        hits.append(f"p.{page} {para.section} · {line}")
+            shared_lines[part] = hits
 
     # --- Layer 2: Localized Actionable Hotspots (Abstract + Main Body Sentences / Paragraphs / Captions / Tables) ---
     all_target_sents = list(sent_meta)
@@ -1920,6 +1936,11 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
         "stat_clutter_sample": stat_clutter_hits[:15],
         "para_open_dump_samples": para_open_dump_samples,
         "abs_concl_shared_numbers": abs_concl_shared[:15],
+        "abs_concl_lines": shared_lines,
+        "section_extrema": {
+            "sec_num_density_max": measured_sections[np.argmax(sec_num_vals)],
+            "sec_func_word_min": measured_sections[np.argmin(sec_func_vals)],
+        } if measured_sections else {},
         "table_dot_abbr_details": tab_dot_abbr_details,
         "table_long_row_parens": table_long_row_parens[:12],
         "comma_pivot_samples": comma_pivot_samples[:12],

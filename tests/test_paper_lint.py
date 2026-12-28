@@ -1429,6 +1429,72 @@ def test_v12_parser_and_cli():
         )
 
 
+def test_v12_diagnostic_scope():
+    import pymupdf as pm
+    import re
+    import textwrap
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        with pm.open() as doc:
+            page = doc.new_page()
+            page.insert_text((65, 75), "Abstract", fontsize=14)
+            page.insert_text((65, 98), "We study methods for compressing data on a grid.\n"
+                             "Our approach achieves ratios from 300x to 3,000x on weather data.", fontsize=10)
+            page.insert_text((65, 155), "1 Introduction", fontsize=14)
+            prose = " ".join(re.findall(r"[A-Za-z]+", (ROOT / "README.md").read_text())[:320])
+            page.insert_text((65, 180), textwrap.fill(prose, width=85), fontsize=10)
+            page = doc.new_page()
+            page.insert_text((65, 90), "2 Results", fontsize=14)
+            page.insert_text((65, 120), "The control scores were 15, 28, 39, 54, 65 and 89 points.", fontsize=10)
+            page = doc.new_page()
+            page.insert_text((65, 90), "3 Conclusion", fontsize=14)
+            page.insert_text((65, 120), "We observed compression ratios from 300x to 3,000x on the grid.", fontsize=10)
+            doc.save(root / "main.pdf")
+
+        def run(pillar, expected):
+            result = subprocess.run(
+                [sys.executable, "-m", "paper_lint.cli", str(root), "--only", pillar,
+                 "--strict", "--out", str(root / "out.md"), "--json", str(root / "out.json")],
+                cwd=ROOT, capture_output=True, text=True, timeout=45,
+            )
+            assert result.returncode == expected, (result, (root / "out.md").read_text()[:800])
+            return json.loads((root / "out.json").read_text()), (root / "out.md").read_text()
+
+        data, md = run("writing", 1)
+        row = next(x for x in data["diagnostics"] if x.get("key") == "abs_concl_num_overlap")
+        assert data["text_stats"]["evidence"]["abs_concl_shared_numbers"] == ["300", "3000"]
+        assert "abstract" in row["why"] and "conclusion" in row["why"]
+        loc = row["localization"]
+        assert all(x in loc for x in ("300, 3000", "p.1 Abstract", "p.3", "Conclusion"))
+        assert "p.2" not in loc and loc in md
+
+        with pm.open() as doc:
+            page = doc.new_page(width=300, height=150)
+            pix = pm.Pixmap(pm.csRGB, pm.IRect(0, 0, 300, 150), False)
+            pix.clear_with(255)
+            pix.set_rect(pm.IRect(10, 100, 280, 120), (20, 80, 180))
+            page.insert_image(page.rect, pixmap=pix)
+            doc.save(root / "chart.pdf")
+        for appendix in (True, False):
+            (root / "main.tex").write_text(
+                "\\documentclass{article}\n\\begin{document}\n" + ("\\appendix\n" if appendix else "")
+                + r"\begin{figure}\includegraphics{chart.pdf}\caption{Results}\end{figure}\end{document}"
+            )
+            data, md = run("figure", 0 if appendix else 1)
+            rows = [x for x in data["diagnostics"] if "chart.pdf" in x["localization"]]
+            flag = next(x for x in rows if x["rule"] == "FG.raster_wrapped")
+            tier = "INFO" if appendix else "FAIL"
+            assert flag["tier"] == flag["severity"] == tier
+            assert all(x["zone"] == ("appendix" if appendix else "main")
+                       and x["blocks_gate"] == (not appendix) for x in rows)
+            line = next(s for s in md.splitlines() if s.startswith("| ") and "FG.raster_wrapped" in s)
+            assert f"**{tier}**" in line and ("Appendix" in line) == appendix
+            if appendix:
+                assert flag["raw_severity"] == "FAIL" and all(x["tier"] == "INFO" for x in rows)
+                assert all("FAIL" not in s for s in md.splitlines() if "FG.raster_wrapped" in s)
+
+
 def test_v12_joint_gate():
     import csv
     from paper_lint.writing_lint.reference import evaluate_orthogonal_families, joint_gate
@@ -1472,6 +1538,7 @@ def test_v12_joint_gate():
 
 
 if __name__ == "__main__":
+    test_v12_diagnostic_scope()
     test_v12_joint_gate()
     test_v12_layout_and_figure_diagnostics()
     test_v12_parser_and_cli()
