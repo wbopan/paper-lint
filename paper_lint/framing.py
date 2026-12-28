@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from collections import Counter
 
 from .writing_lint.stats import split_sentences
 
@@ -21,6 +22,27 @@ ABSTRACT = re.compile(r"\d\s*%|\bwe evaluate\b", re.IGNORECASE)
 
 def normalize(text):
     return " ".join(unicodedata.normalize("NFKC", text).split())
+
+
+FOLD = re.compile(r"\b(?:five|six|seven|eight|nine|ten)[-‐‑]?fold\b", re.I)
+CROSS_VALIDATION = re.compile(
+    r"[\s‐‑-]*(?:stratified\s+)?(?:cross[\s‐‑-]*validat\w*|cv)\b", re.I
+)
+
+
+def spelled_folds(paper):
+    """Locate each spelled multiplier in prose, excluding validation folds."""
+    positions = Counter()
+    for p in paper.paragraphs:
+        if p.zone not in ("abstract", "main_core"):
+            continue
+        section = "Abstract" if p.zone == "abstract" else p.section
+        positions[section, p.page_start] += 1
+        text = normalize(p.text)
+        for match in FOLD.finditer(text):
+            if CROSS_VALIDATION.match(text, match.end()):
+                continue
+            yield f"p.{p.page_start} {section} ¶{positions[section, p.page_start]} **{match[0]}**"
 
 
 def table_performance(paper):

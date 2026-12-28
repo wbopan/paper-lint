@@ -1962,6 +1962,66 @@ def test_section_and_framing_rules():
         assert all(x["status"] == GOOD for x in list(framing_checks(paper, table_ref))[:2])
 
 
+def test_measured_bottom_gap():
+    import pymupdf as pm
+    from paper_lint.zlab_lint import run_zlab_checks
+
+    with tempfile.TemporaryDirectory() as td:
+        for gap in (0, 2.4, 2.5, 3.7):
+            path = Path(td) / f"columns-{gap}.pdf"
+            with pm.open() as doc:
+                for i in range(1, 5):
+                    page = doc.new_page(width=595, height=842)
+                    if i == 1:
+                        page.insert_text((60, 70), "Abstract", fontsize=14)
+                        page.insert_text((60, 90), "We study language modeling.", fontsize=11)
+                        page.insert_text((60, 125), "1 Introduction", fontsize=14)
+                    # The last baseline fits but the text box extends below 92% of page height.
+                    for x in (60, 315):
+                        last = 773 - (gap * 14 if i == 4 and x == 315 else 0)
+                        for j in range(20):
+                            page.insert_text((x, last - 14 * (19 - j)),
+                                             f"Experiment {i}.{j} shows how the model learns.", fontsize=11)
+                page = doc.new_page(width=595, height=842)
+                page.insert_text((60, 75), "References", fontsize=14)
+                page.insert_text((60, 95), "[1] A paper on language modeling.", fontsize=11)
+                doc.save(path)
+            paper = parse_paper_pdf(path)
+            assert paper.is_two_col and paper.parse_integrity_ok and paper.main_core_end_page == 4
+            assert paper.last_main_page_bottom_gap_lines == gap
+            warnings = [x for x in run_zlab_checks(paper)["findings"] if x["rule"] == "SUB.1"]
+            assert bool(warnings) == (gap >= 2.5)
+
+
+def test_spelled_fold():
+    import pymupdf as pm
+    from paper_lint.checks import framing_checks
+
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "multipliers.pdf"
+        with pm.open() as doc:
+            page = doc.new_page()
+            page.insert_text((60, 70), "Abstract", fontsize=14)
+            page.insert_text((60, 90), "Scores improved fivefold. We used five-fold cross-validation.", fontsize=11)
+            page.insert_text((60, 125), "1 Introduction", fontsize=14)
+            page.insert_text((60, 155), "Our contributions are twofold, threefold or four-fold. We use k-fold CV.\n"
+                             "We tested six-fold, sevenfold, eightfold, nine-fold and tenfold increases.\n"
+                             "The protocol uses tenfold CV and five-fold stratified cross validation.", fontsize=11)
+            page = doc.new_page()
+            page.insert_text((60, 70), "References", fontsize=14)
+            page.insert_text((60, 100), "[1] Fivefold improvement in machine learning.", fontsize=11)
+            doc.save(path)
+        paper = parse_paper_pdf(path)
+        fold, = [r for r in framing_checks(paper, {}) if r["id"] == "LEX.spelled_fold"]
+        assert fold["priority"] == "Mid" and fold["status"] == "Can Be Improved"
+        assert fold["evidence_scope"] == "point" and not fold["blocks_gate"]
+        assert "p.1 Abstract" in fold["where"] and "1 Introduction" in fold["where"]
+        assert fold["value_and_range"] == "6 multipliers"
+        for word in ("fivefold", "six-fold", "sevenfold", "eightfold", "nine-fold", "tenfold"):
+            assert fold["where"].count(f"**{word}**") == 1
+        assert "5×" in fold["suggestion"] and "10×" in fold["suggestion"]
+
+
 def test_split_table_mentions():
     from dataclasses import replace
     from paper_lint.layout import first_mentions
@@ -2044,6 +2104,8 @@ def test_table_layout_density():
 
 
 if __name__ == "__main__":
+    test_measured_bottom_gap()
+    test_spelled_fold()
     test_split_table_mentions()
     test_table_layout_density()
     test_section_and_framing_rules()

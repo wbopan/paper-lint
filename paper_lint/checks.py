@@ -72,6 +72,7 @@ ADVICE = {
     "SEC.rw_distinct_cites": "Group papers by the distinction they establish.",
     "SEC.footnotes": "Keep essential qualifications near the claim.",
     "LEX.pre2023_missing": "Check whether the prose names the comparison explicitly.",
+    "LEX.spelled_fold": "Write the multiplier in digits, e.g. 5×, 7× or 10×.",
     "LEX.modern_overused": "State what separates the cases or what succeeded.",
     "LEX.abstract_framing": "Keep the comparison that best explains the contribution.",
     "SEC.heading_style": "Use Conclusion if the section only summarizes the work.",
@@ -557,7 +558,19 @@ def section_checks(values, evidence, refs):
 
 
 def framing_checks(paper, table_ref):
-    from .framing import framing
+    from .framing import framing, spelled_folds
+
+    folds = list(spelled_folds(paper))
+    if folds:
+        yield check(
+            "LEX.spelled_fold",
+            "Spelled-out multipliers",
+            IMPROVE,
+            counted(folds, "multiplier"),
+            "Digits make ratios easier to compare.",
+            " · ".join(folds),
+            "Review fivefold through tenfold, including hyphenated forms, outside cross-validation.",
+        )
 
     missing, table_gap, rare, quotes, combined = framing(paper)
     flag = len(missing) >= 4 or any(x.startswith("result(s)") for x in missing)

@@ -1472,6 +1472,36 @@ def is_display_math_or_noise(ln: CleanLine, body_sz: float, page_h: float = 792.
     return False
 
 
+def _bottom_gap_lines(lines: list[CleanLine], end_page: int, body_size: float, two_col: bool) -> float:
+    """Measure unused space from printed baselines, independent of page margins."""
+    def baseline(line):
+        # The longest span avoids most superscripts and inline math.
+        span = max(line.spans, key=lambda s: len(s["text"]), default=None)
+        return span["origin"][1] if span else line.y1
+
+    end = [line for line in lines if line.page == end_page]
+    if not end:
+        return 0.0
+    body = [line for line in lines if line.col >= 0 and abs(line.dom_size - body_size) < 0.55]
+    interior = [line for line in body if 1 < line.page < end_page]
+    columns = collections.defaultdict(list)
+    for line in interior or body or lines:
+        columns[line.page, line.col].append(baseline(line))
+    gaps = []
+    for ys in columns.values():
+        ys.sort()
+        gaps.extend(b - a for a, b in zip(ys, ys[1:]) if b > a)
+    pitch = median(gaps) if gaps else max(10.0, body_size * 1.15)
+    bottom = max(ys[-1] for ys in columns.values())
+    right = [line for line in end if line.col == 1] if two_col else end
+    gap = max(0.0, bottom - max(map(baseline, right or end))) / pitch
+    if not right:
+        # The whole right column is unused.
+        top = min(ys[0] for ys in columns.values())
+        gap += (bottom - top) / pitch + 1
+    return round(gap, 1)
+
+
 def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj: Any = None) -> ParsedPaper:
     """Parse an academic PDF into clean structured zones, paragraphs, captions, tables, and references."""
     pdf_path = Path(pdf_path)
@@ -1826,24 +1856,7 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
     parse_integrity_ok = len(parse_integrity_errors) == 0
 
     # 1. Exact bottom-line alignment gap on main_core_end_page (lines short of normal body bottom margin)
-    interior_ys = [ln.y1 for ln in main_core_lines if 1 < ln.page < main_core_end_page and ln.y1 < 0.92 * H]
-    ref_bottom_y = max(interior_ys) if interior_ys else (max((ln.y1 for ln in main_core_lines if ln.y1 < 0.92 * H), default=0.88 * H))
-    end_pg_lines = [ln for ln in main_core_lines if ln.page == main_core_end_page]
-    if is_two_col:
-        r_lines = [ln for ln in end_pg_lines if ln.col == 1]
-        if r_lines:
-            last_main_y = max(ln.y1 for ln in r_lines)
-            bottom_gap_lines = round(max(0.0, (ref_bottom_y - last_main_y) / max(10.0, body_sz * 1.15)), 1)
-        elif end_pg_lines:
-            # Main core ended in left column -> right column completely empty!
-            col_lines_full = max(35.0, (ref_bottom_y - 0.09 * H) / max(10.0, body_sz * 1.15))
-            left_gap = max(0.0, (ref_bottom_y - max(ln.y1 for ln in end_pg_lines)) / max(10.0, body_sz * 1.15))
-            bottom_gap_lines = round(col_lines_full + left_gap, 1)
-        else:
-            bottom_gap_lines = 0.0
-    else:
-        last_main_y = max((ln.y1 for ln in end_pg_lines), default=ref_bottom_y)
-        bottom_gap_lines = round(max(0.0, (ref_bottom_y - last_main_y) / max(10.0, body_sz * 1.15)), 1)
+    bottom_gap_lines = _bottom_gap_lines(main_core_lines, main_core_end_page, body_sz, is_two_col)
 
     # 2. Hyphen-broken 1-word paragraph tails, orphan headings, overfull hboxes, hyphen ladders, mid-page floats
     # Estimate right-margin limit per column from main_core body lines
