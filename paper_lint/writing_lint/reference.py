@@ -221,6 +221,12 @@ def validate_generation(directory, stats, lm):
                 or not all(math.isfinite(x) for x in values + bounds)
             ):
                 raise ValueError(f"Invalid distribution for {name}/{key}")
+    gate = meta["orthogonal_gate_calibration"]
+    cap = gate["max_extreme_outliers"]
+    if (type(cap) is not int or not 0 <= cap <= 9
+            or gate["joint_pass_count"] != gate["joint_pass_by_cap"][str(cap)]
+            or gate["joint_pass_rate_pct"] != round(100 * (gate["joint_pass_count"] / gate["n_papers"]), 2)):
+        raise ValueError("Inconsistent joint gate calibration")
     if meta["schema"] != "1.2.0":
         raise ValueError("Unsupported baseline schema")
     for name in BASELINE_FILES:
@@ -272,7 +278,7 @@ def load_baseline(directory: Path):
                 or len(vocab["df"]) != vocab["n_unique_words"]
                 or len(bigrams["df"]) != bigrams["n_unique_bigrams"]):
             raise ValueError("Empty or incomplete reference distributions")
-    except (OSError, EOFError, ValueError, KeyError, TypeError, IndexError, AttributeError, zlib.error) as exc:
+    except (OSError, EOFError, ValueError, ArithmeticError, KeyError, TypeError, IndexError, AttributeError, zlib.error) as exc:
         raise ValueError(f"Invalid writing baseline: {exc}") from exc
     return stats, vocab, bigrams, lm
 
@@ -385,6 +391,19 @@ def compare_against_reference(
             "status": status,
         })
     return rows
+
+
+def joint_gate(families, ref_stats):
+    """All active fidelity metrics count, including those outside the eight families."""
+    calibration = ref_stats["meta"]["orthogonal_gate_calibration"]
+    cap = calibration["max_extreme_outliers"]
+    extreme = families["n_extreme_total"]
+    failed = families["n_families_fail"]
+    return {
+        "max_extreme_outliers": cap,
+        "extreme_limit_exceeded": extreme > cap,
+        "joint_pass": failed <= 2 and extreme <= cap,
+    }
 
 
 def evaluate_orthogonal_families(comparisons: list[dict[str, Any]]) -> dict[str, Any]:

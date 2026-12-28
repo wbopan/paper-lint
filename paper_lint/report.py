@@ -465,12 +465,16 @@ def render_markdown_report(result: dict[str, Any]) -> str:
         lines.append("")
         gcal = ts.get("ref_meta", {}).get("orthogonal_gate_calibration", {})
         pr2 = gcal.get("pass_rate_le2_families_fail_pct", 85.0)
-        pr3 = gcal.get("pass_rate_le3_families_fail_pct", 94.0)
+        cap = gcal["max_extreme_outliers"]
         bn = cov.get("baseline_n", gcal.get("n_papers", 171))
         lines.append(
             f"> 2020–2023 distributional fidelity. "
             f"**EXTREME** (`<=P2`/`>=P98` or outside 2020–2023 `[min, max]`), **FAIL** (`<P5`/`>P95`, or `>P90` when `P10=0`), **WARN** (`P5-P10`/`P90-P95`, or `>P75` through `P90` when `P10=0`). "
-            f"Pass gate allows <=2 failing families (strict LOO on {bn} reference papers: {pr2:.1f}% pass <=2, {pr3:.1f}% pass <=3)."
+            f"**Joint writing gate: {'PASS' if ofam['joint_pass'] else 'FAIL'}**. "
+            f"Failed families {ofam['n_families_fail']}/8 (limit 2), "
+            f"EXTREME {ofam['n_extreme_total']} (limit {cap}, all active fidelity metrics). "
+            f"Leave-one-out on the full corpus: {gcal['joint_pass_count']}/{bn} "
+            f"({gcal['joint_pass_rate_pct']:.2f}%), compared with {pr2:.1f}% for families alone."
         )
         lines.append("")
         def boundaries(item, warning=False):

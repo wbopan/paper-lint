@@ -4,7 +4,9 @@ An **offline-first, three-pillar linter** for ML, NLP, and Systems academic pape
 
 The default CLI runs locally without keys or network requests. It checks layout, references, figures and writing against **171 selected papers from 2020–2023**. The writing corpus includes 18 papers from 2020, 43 from 2021, 58 from 2022 and 52 from 2023. The 2023 additions are 28 early conference PDFs, 10 ICLR arXiv v1 preprints and 14 later NeurIPS Orals. The manifest records the venue, selection tier, source and version for each paper. Selection and publication dates do not establish whether authors used AI.
 
-Leave-one-out calibration on this corpus passes 146/171 papers (85.4%) at the existing limit of two failed families. This describes the writing gate alone. A percentile measures how unusual a value is in a selected sample. It cannot establish quality or authorship.
+The writing gate requires **at most two failed families and at most nine EXTREME metrics**. Every active fidelity metric counts once, including those outside the families. A paper with one failed family and ten extreme metrics receives `NEEDS_REVISION` and exits 1 with `--strict`. The same count limit applies to every slice.
+
+Leave-one-out EXTREME counts on the 171 papers had median 5, P75 8, P90 11, P95 12.5 and maximum 25. The cap is the smaller of the integer P90 and nine, the highest limit that rejects every double-digit count. The joint gate passes **135/171 (78.95%)**. A cap of 11 would pass 142, and the family rule alone passes 146. These are calibration results on the same sample used to choose the limit. A percentile measures how unusual a value is in a selected sample. It cannot establish quality or authorship.
 
 ## Reading the diagnostics
 

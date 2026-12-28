@@ -1428,7 +1428,50 @@ def test_v12_parser_and_cli():
         )
 
 
+def test_v12_joint_gate():
+    import csv
+    from paper_lint.writing_lint.reference import evaluate_orthogonal_families, joint_gate
+
+    stats = json.loads((ROOT / "paper_lint/data/ref_stats.json").read_text())
+    calibration = stats["meta"]["orthogonal_gate_calibration"]
+    assert calibration["max_extreme_outliers"] == 9
+    assert calibration["joint_pass_count"] == 135 and calibration["n_papers"] == 171
+    assert calibration["joint_pass_rate_pct"] == 78.95
+    assert calibration["extreme_quantiles"] == {"p50": 5, "p75": 8, "p90": 11, "p95": 12.5, "p100": 25}
+    assert sum(calibration["extreme_hist"].values()) == 171
+    with (ROOT / "data/ref_papers_metrics.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    # Replay real measurements against the frozen distribution used at inference.
+    observed = set()
+    for row in rows:
+        metrics = {k: float(v) for k, v in row.items() if k in stats["all"] and v}
+        comparisons = compare_against_reference(metrics, stats)
+        fam = evaluate_orthogonal_families(comparisons)
+        gate = joint_gate(fam, stats)
+        count = sum(x["mode"] == "fidelity" and x["is_extreme"] for x in comparisons)
+        assert count == fam["n_extreme_total"]
+        assert gate["joint_pass"] == (count <= 9 and fam["n_families_fail"] <= 2)
+        if fam["n_families_fail"] <= 2:
+            observed.add(count)
+    assert 9 in observed and 10 in observed, observed
+
+    pdf = ROOT / "data/corpus_pdfs/acl_2020_acl_main_465.pdf"
+    if pdf.exists():
+        with tempfile.TemporaryDirectory() as td:
+            md, output = Path(td) / "paper.md", Path(td) / "paper.json"
+            run = subprocess.run(
+                [sys.executable, "-m", "paper_lint.cli", str(pdf), "--strict", "--out", str(md), "--json", str(output)],
+                cwd=ROOT, capture_output=True, text=True, timeout=45,
+            )
+            report = json.loads(output.read_text())
+            gate = report["text_stats"]["orthogonal_families"]
+            assert gate["n_families_fail"] <= 2 and gate["extreme_limit_exceeded"]
+            assert run.returncode == 1 and report["verdict"]["status"] == "NEEDS_REVISION", run
+            assert "EXTREME count" in md.read_text() and "135/171" in md.read_text()
+
+
 if __name__ == "__main__":
+    test_v12_joint_gate()
     test_v12_layout_and_figure_diagnostics()
     test_v12_parser_and_cli()
     test_numbers_and_citations_anti_evasion()

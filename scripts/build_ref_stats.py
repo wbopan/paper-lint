@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from paper_lint.writing_lint.reference import (
-    BASELINE_FILES, MIN_REFERENCE_PAPERS, add_corpus_metrics, load_baseline, pdf_digest,
+    BASELINE_FILES, MIN_REFERENCE_PAPERS, add_corpus_metrics, joint_gate, load_baseline, pdf_digest,
 )
 from paper_lint.layout import measure_layout
 from paper_lint.pdf_parser import parse_paper_pdf
@@ -249,6 +249,7 @@ def rebuild(stage: Path) -> None:
 
     # 4. Strict Leave-One-Out calibration of the 8-Family Orthogonal Pass Gate (excludes paper i from quantiles!)
     loo_fam_fails = []
+    loo_extremes = []
     per_fam_fail_counts: collections.Counter[str] = collections.Counter()
     for i, r in enumerate(valid):
         others = [x for j, x in enumerate(valid) if j != i]
@@ -256,11 +257,24 @@ def rebuild(stage: Path) -> None:
         cmps = compare_against_reference(r["metrics"], loo_ref, "all")
         fam = evaluate_orthogonal_families(cmps)
         loo_fam_fails.append(fam["n_families_fail"])
+        loo_extremes.append(fam["n_extreme_total"])
         for fm in fam["families"]:
             if fm["status"] == "FAIL":
                 per_fam_fail_counts[fm["id"]] += 1
     arr_ff = np.array(loo_fam_fails)
+    arr_ext = np.array(loo_extremes)
+    # Use the empirical P90 subject to the editorial requirement to reject
+    # ten or more extreme metrics. Report the loss in coverage explicitly.
+    cap = min(9, math.floor(np.percentile(arr_ext, 90)))
+    joint = (arr_ff <= 2) & (arr_ext <= cap)
     gate_calib = {
+        "max_extreme_outliers": cap,
+        "extreme_quantiles": {f"p{q}": float(np.percentile(arr_ext, q)) for q in (50, 75, 90, 95, 100)},
+        "extreme_hist": dict(sorted(collections.Counter(loo_extremes).items())),
+        "joint_pass_by_cap": {str(k): int(((arr_ff <= 2) & (arr_ext <= k)).sum())
+                              for k in range(max(loo_extremes) + 1)},
+        "joint_pass_count": int(joint.sum()),
+        "joint_pass_rate_pct": round(100 * float(joint.mean()), 2),
         "n_papers": len(valid),
         "p50_families_fail": round(float(np.percentile(arr_ff, 50)), 2),
         "p75_families_fail": round(float(np.percentile(arr_ff, 75)), 2),
@@ -372,9 +386,11 @@ def main() -> None:
             if not cmps:
                 raise ValueError("No comparable writing metrics")
             fam = evaluate_orthogonal_families(cmps)
+            gate = joint_gate(fam, ref_stats)
+            cap, passed = gate["max_extreme_outliers"], gate["joint_pass"]
             n_f = sum(1 for c in cmps if c["status"] == "FAIL")
             n_w = sum(1 for c in cmps if c["status"] == "WARN")
-            print(f"  [{name}] raw={n_f}F/{n_w}W extreme={fam['n_extreme_total']} | orthogonal_families={fam['n_families_fail']}/{fam['n_families_total']} FAIL, {fam['n_families_warn']} WARN | failing={[f['id'] for f in fam['families'] if f['status']=='FAIL']}")
+            print(f"  [{name}] raw={n_f}F/{n_w}W extreme={fam['n_extreme_total']}/{cap} joint_pass={passed} | orthogonal_families={fam['n_families_fail']}/{fam['n_families_total']} FAIL, {fam['n_families_warn']} WARN | failing={[f['id'] for f in fam['families'] if f['status']=='FAIL']}")
 
 
 if __name__ == "__main__":

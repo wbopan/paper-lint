@@ -29,7 +29,7 @@ from .writing_lint import (
     evaluate_orthogonal_families,
     extract_text_metrics,
 )
-from .writing_lint.reference import add_corpus_metrics, load_baseline, pdf_digest
+from .writing_lint.reference import add_corpus_metrics, joint_gate, load_baseline, pdf_digest
 from .zlab_lint import run_zlab_checks
 
 PKG_DATA_DIR = Path(__file__).resolve().parent / "data"
@@ -157,6 +157,12 @@ def compute_verdict(
     fam_eval = ts_block.get("orthogonal_families", {})
     n_fam_fail = fam_eval.get("n_families_fail", 0)
     n_fam_tot = fam_eval.get("n_families_total", 8)
+    if ts_block.get("enabled") and fam_eval.get("extreme_limit_exceeded"):
+        blockers.append(
+            f"Layer 3 EXTREME count {fam_eval['n_extreme_total']} exceeds the limit of "
+            f"{fam_eval['max_extreme_outliers']} across all active fidelity metrics "
+            f"(slice {ts_block['slice']}, {n_fam_fail}/{n_fam_tot} families failed)."
+        )
     if ts_block.get("enabled") and n_fam_fail >= 3:
         bad_fams = [f["name"] for f in fam_eval.get("families", []) if f["status"] == "FAIL"]
         blockers.append(
@@ -335,6 +341,7 @@ def lint_paper(
 
             comparisons = compare_against_reference(ts_raw["metrics"], ref_stats, group_key=ref_slice)
             ortho_fams = evaluate_orthogonal_families(comparisons)
+            ortho_fams.update(joint_gate(ortho_fams, ref_stats))
             sub_comparisons = {}
             for sk in ("all", "ml_nlp", "systems_bench", "acl_award", "ml_oral_spotlight", "usenix_systems"):
                 if sk in ref_stats:
@@ -546,7 +553,7 @@ def main(argv: list[str] | None = None) -> int:
         f"mode={res['coverage']['source_mode']} | "
         f"L1: main_fig={fc.get('main_fail',0)}F/{fc.get('main_warn',0)}W(of {fc.get('main_total',0)}) zlab={zl['FAIL']}F/{zl['WARN']}W | "
         f"L2: {n_hot_s} hotspot sents, {n_hot_ct} caps/tabs | "
-        f"L3({args.slice}, n={res['coverage']['slice_n']}): {ofam.get('n_families_fail',0)}/{ofam.get('n_families_total',8)} families FAIL (extreme={ofam.get('n_extreme_total',0)})",
+        f"L3({args.slice}, n={res['coverage']['slice_n']}): {ofam.get('n_families_fail',0)}/{ofam.get('n_families_total',8)} families FAIL (extreme={ofam.get('n_extreme_total',0)}/{ofam.get('max_extreme_outliers','-')})",
         file=sys.stderr,
     )
     if args.strict:
