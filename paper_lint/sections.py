@@ -4,12 +4,41 @@ import itertools
 import re
 from collections import defaultdict
 
+import numpy as np
 import pymupdf
 
 RELATED = re.compile(
     r"\b(?:related works?|prior works?|background and related|literature review)\b", re.IGNORECASE
 )
-ROLES = ("Introduction", "Related Work", "Method", "Experiments", "Conclusion")
+BALANCE_ROLES = ("Introduction", "Related Work", "Method", "Experiments")
+
+
+def imbalance(values, refs):
+    """Maximum share deviation in units of the corresponding side of P15–P85."""
+    distances = []
+    for key in BALANCE_ROLES:
+        if key in values and key in refs:
+            ref = refs[key]
+            delta = values[key] - ref["p50"]
+            edge = ref["p85"] if delta >= 0 else ref["p15"]
+            distances.append(abs(delta / (edge - ref["p50"])))
+    return round(max(distances), 4) if distances else None
+
+
+def balance_sample(papers):
+    """Score each paper against the other papers with the same section."""
+    samples = {key: [p[key] for p in papers if key in p] for key in BALANCE_ROLES}
+    scores = []
+    for paper in papers:
+        refs = {}
+        for key, sample in samples.items():
+            if key in paper:
+                others = sample.copy()
+                others.remove(paper[key])
+                lo, mid, hi = np.percentile(others, [15, 50, 85])
+                refs[key] = {"p15": lo, "p50": mid, "p85": hi}
+        scores.append(imbalance(paper, refs))
+    return scores
 
 
 def role(title):

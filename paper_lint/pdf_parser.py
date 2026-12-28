@@ -46,7 +46,7 @@ APP_HEAD_RE = re.compile(
     r"^(?:(?i:Appendix|Appendices|Supplementary\s+Materials?|Supplemental\s+Materials?)(?:\s+.*|\s*[:.\-].*)?|A(?:\.\d+)*\.\s+[A-Z][A-Za-z0-9\s\-:&,/]{2,70})$"
 )
 POST_CONCL_RE = re.compile(
-    r"^(?:(?:\d+\.?\s+)?)(Limitations?|Ethics(?:\s+(?:Statement|Considerations?|and\s+Broader\s+Impact))?|Ethical\s+Considerations?|Broader\s+Impact|Impact\s+Statement|Societal\s+Impacts?|Reproducibility(?:\s+Statement)?|Acknowledg(?:e)?ments?|Checklist|NeurIPS\s+Paper\s+Checklist)\s*$",
+    r"^(?:(?:\d+\.?\s+)?)(Limitations?|Ethics(?:\s+(?:Statement|Considerations?|and\s+Broader\s+Impact))?|Ethical\s+Considerations?|Broader\s+Impact|Impact\s+Statement|Societal\s+Impacts?|Reproducibility(?:\s+Statement)?|Acknowledg(?:e)?ments?(?:\s+(?:and|&)\s+.+)?|Funding Transparency Statement|Checklist|NeurIPS\s+Paper\s+Checklist)\s*$",
     re.I,
 )
 ABSTRACT_HEAD_RE = re.compile(r"^Abstract\s*$", re.I)
@@ -1532,6 +1532,19 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
             current_section = "Abstract"
             ln = dataclasses.replace(ln, text=re.sub(r"^Abstract\s*[:.—–\-]\s*", "", t, flags=re.I))
             zone_lines["abstract"].append(("Abstract", ln))
+            continue
+
+        # Inline acknowledgments can share the first line with the funding text.
+        if zone == "main_core" and seen_intro and (
+            re.match(r"^Acknowledg(?:e)?ments?\b[.:\s]", t, re.I)
+            or (CONCL_HEAD_RE.match(current_section)
+                and re.match(r"^(?:We|The authors) (?:would like to )?thank\b", t, re.I))
+        ):
+            zone = "post_conclusion"
+            current_section = "Acknowledgments"
+            sections.append({"title": current_section, "zone": zone, "page": ln.page})
+            if not POST_CONCL_RE.match(t):
+                zone_lines[zone].append((current_section, ln))
             continue
 
         # Check section heading transitions

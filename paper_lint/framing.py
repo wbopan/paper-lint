@@ -23,12 +23,17 @@ def normalize(text):
     return " ".join(unicodedata.normalize("NFKC", text).split())
 
 
+def table_performance(paper):
+    tables = [normalize(c.text) for c in paper.captions if c.zone == "main_core" and c.kind == "table"]
+    if tables:
+        return bool(re.search(r"\bperformance\b", " ".join(tables), re.IGNORECASE))
+
+
 def framing(paper):
     heads = [h for h in paper.sections if h["zone"] in ("main_core", "post_conclusion")]
     titles = {normalize(h["title"]) for h in heads}
     combined = [f"p.{h['page']} “{h['title']}”" for h in heads if COMBINED.search(normalize(h["title"]))]
     caps = [c for c in paper.captions if c.zone == "main_core"]
-    tables = [normalize(c.text) for c in caps if c.kind == "table"]
     cap_text = [normalize(c.text) for c in caps]
     tokens, rare = set(), []
     for p in paper.paragraphs:
@@ -57,7 +62,7 @@ def framing(paper):
         for k, n in CORE.items()
         if not tokens.intersection({k.replace("(s)", ""), k.replace("(s)", "s")})
     ]
-    table_gap = tables and not re.search(r"\bperformance\b", " ".join(tables), re.IGNORECASE)
+    table_gap = table_performance(paper) is False
     abstract = normalize(paper.abstract_text)
     quotes = [f"“{s}”" for s in split_sentences(abstract) if ABSTRACT.search(s)]
     return missing, bool(table_gap), rare, quotes, combined

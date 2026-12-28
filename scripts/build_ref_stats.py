@@ -37,7 +37,8 @@ from paper_lint.writing_lint.reference import (
     BASELINE_FILES, MIN_REFERENCE_PAPERS, add_corpus_metrics, load_baseline, pdf_digest,
 )
 from paper_lint.corpus import slices as venue_slices
-from paper_lint.sections import measure_sections
+from paper_lint.sections import balance_sample, measure_sections
+from paper_lint.framing import table_performance
 from paper_lint.local import measure_labels, phrase_bursts
 from paper_lint.layout import measure_layout
 from paper_lint.pdf_parser import parse_paper_pdf
@@ -102,6 +103,7 @@ def _parse_one(item: dict[str, Any]) -> dict[str, Any]:
             "drop_reason": reason,
             "warnings": parsed.parse_warnings,
             "phrases": phrases,
+            "table_performance": table_performance(parsed),
             "sections": sections, "metrics": m, "layout": layout, "labels": labels, "fonts": fonts,
             "lower_word_counts": ev["lower_word_counts"],
             "content_bigram_counts": ev["content_bigram_counts"],
@@ -131,6 +133,8 @@ def _parse_one(item: dict[str, Any]) -> dict[str, Any]:
 
 def compute_group_quantiles(rows: list[dict[str, Any]]) -> dict[str, Any]:
     out = {}
+    scores = balance_sample([r["sections"] for r in rows])
+    rows = [dict(r, sections=dict(r["sections"], section_imbalance=score)) for r, score in zip(rows, scores)]
     for key in sorted({k for r in rows for k in r["sections"]}) + [spec[0] for spec in METRIC_SPECS]:
         vals = []
         for r in rows:
@@ -231,7 +235,10 @@ def rebuild(stage: Path) -> None:
     naming = collections.Counter(w for r in valid for key in r["labels"] for w in key.split())
     if any(not r["labels"] for r in valid):
         raise ValueError("Missing naming slots")
+    early_tables = [r["table_performance"] for r in valid
+                    if int(r["year"]) <= 2022 and r["table_performance"] is not None]
     local = {
+        "table_performance": {"present": sum(early_tables), "n": len(early_tables)},
         "name_counts": dict(naming),
         "phrase_papers": dict(collections.Counter(p for r in valid for p in r["phrases"])),
         "two_word_share": sorted(100 * sum(len(k.split()) == 2 for k in r["labels"]) / len(r["labels"]) for r in valid),
@@ -283,7 +290,7 @@ def rebuild(stage: Path) -> None:
             "title": r["title"],
         }
         row.update(r["metrics"])
-        row.update({k: r["sections"].get(k) for k in sorted(ref_stats["all"].keys() - r["metrics"].keys())})
+        row.update({k: r["sections"].get(k) for k in sorted(ref_stats["all"].keys() - r["metrics"].keys() - {"section_imbalance"})})
         flat_rows.append(row)
     pd.DataFrame(flat_rows).to_csv(stage / REF_CSV_PATH.name, index=False)
 

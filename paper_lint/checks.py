@@ -6,7 +6,7 @@ import numpy as np
 
 from .diagnostics import REASONS, band, distribution, locate
 from .local import measure_labels, naming_stats, phrase_bursts
-from .sections import ROLES, measure_sections
+from .sections import BALANCE_ROLES, imbalance, measure_sections
 
 REVISION = "Needs Revision"
 IMPROVE = "Can Be Improved"
@@ -424,8 +424,12 @@ def collect(result, paper, refs, venue, tex=None):
         checks.extend(writing_checks(paper, ts))
         values, evidence = measure_sections(paper, tex)
         result["raw_metrics"]["sections"] = values
+        if "Conclusion" in values:
+            counts = refs["nlp"]["conclusion_paragraphs"]["sorted_values"]
+            one = counts.count(1)
+            evidence["Conclusion"] += f" · One paragraph in {one}/{len(counts)} NLP conclusions ({one/len(counts):.0%})"
         checks.extend(section_checks(values, evidence, refs[ts["slice"]]))
-        checks.extend(framing_checks(paper))
+        checks.extend(framing_checks(paper, refs["local"]["table_performance"]))
     if paper.parse_integrity_ok and "figure" in result["pillars_enabled"]:
         checks.extend(visual_checks(paper))
     if refs and paper.parse_integrity_ok and {"figure", "writing"}.intersection(result["pillars_enabled"]):
@@ -440,49 +444,51 @@ def collect(result, paper, refs, venue, tex=None):
 
 
 def section_checks(values, evidence, refs):
-    def evaluate(keys, *, upper=False, tight=True):
+    deviation = imbalance(values, refs)
+    if deviation is not None:
+        ranks = {k: distribution(values[k], refs[k]["sorted_values"])["percentile"]
+                 for k in BALANCE_ROLES if k in values and k in refs}
+        ref = refs["section_imbalance"]
+        status, rule = band(deviation, ref, upper=True, tight=True)
+        yield check(
+            "SEC.balance",
+            "Major section shares",
+            STATUS[status],
+            f"Maximum deviation from the median: {deviation:g}×",
+            "Section length affects how quickly readers reach the evidence.",
+            " · ".join(f"{evidence[k]} (P{rank:.1f}, n={refs[k]['n']})" for k, rank in ranks.items()),
+            f"{rule} for the largest distance from P50 divided by the distance to P15 below or P85 above (leave-one-out, n={ref['n']})",
+        )
+    if "Conclusion" in values and "Conclusion" in refs:
+        ref = refs["Conclusion"]
+        status, rule = band(values["Conclusion"], ref, tight=True)
+        yield check(
+            "SEC.conclusion",
+            "Conclusion length and pacing",
+            STATUS[status],
+            evidence["Conclusion"],
+            "A concise conclusion helps readers identify the main takeaway.",
+            "Main conclusion",
+            f"Body share only (%, n={ref['n']}) · {rule}",
+        )
+
+    def evaluate(keys, *, tight=True):
         results = []
         for key in keys:
             if key in values and key in refs:
                 ref = refs[key]
-                status, rule = band(values[key], ref, upper=upper, tight=tight)
-                if not upper:
-                    rule = (f"[{ref['p15']:g}, {ref['p85']:g}] / "
-                            f"[{ref['p5']:g}, {ref['p95']:g}]")
-                label = key + " %" if key in ROLES else key.replace("_", " ")
-                results.append((key, STATUS[status], f"{label} (n={ref['n']}) {rule}"))
+                status, rule = band(values[key], ref, upper=True, tight=tight)
+                label = key.replace("_", " ")
+                results.append((STATUS[status], f"{label} (n={ref['n']}) {rule}"))
         return results
 
     def worst(rows):
-        return min((row[1] for row in rows), key=ORDER.index)
+        return min((row[0] for row in rows), key=ORDER.index)
 
     def criteria(rows):
-        prefix = "Good [P15, P85] / revise outside [P5, P95] · " if rows[0][0] in ROLES else ""
-        return prefix + " · ".join(row[2] for row in rows)
+        return " · ".join(row[1] for row in rows)
 
-    balance = evaluate(ROLES)
-    if balance:
-        yield check(
-            "SEC.balance",
-            "Major section shares",
-            worst(balance),
-            " · ".join(f"{k} {status}" for k, status, _ in balance if status != GOOD) or "Within range",
-            "Section length affects how quickly readers reach the evidence.",
-            " · ".join(evidence[k] for k, _, _ in balance),
-            criteria(balance),
-        )
-    conclusion = evaluate(["Conclusion", "conclusion_words", "conclusion_paragraphs"])
-    if conclusion:
-        yield check(
-            "SEC.conclusion",
-            "Conclusion length and pacing",
-            worst(conclusion),
-            evidence["Conclusion"],
-            "65% of NLP references (22/34) use one conclusion paragraph.",
-            "Main conclusion",
-            criteria(conclusion),
-        )
-    rw = evaluate(["rw_distinct"], upper=True)
+    rw = evaluate(["rw_distinct"])
     if rw:
         yield check(
             "SEC.rw_distinct_cites",
@@ -493,7 +499,7 @@ def section_checks(values, evidence, refs):
             evidence["Related Work"],
             criteria(rw),
         )
-    notes = evaluate(["footnote_count", "footnote_share"], upper=True, tight=False)
+    notes = evaluate(["footnote_count", "footnote_share"], tight=False)
     if notes:
         yield check(
             "SEC.footnotes",
@@ -506,14 +512,16 @@ def section_checks(values, evidence, refs):
         )
 
 
-def framing_checks(paper):
+def framing_checks(paper, table_ref):
     from .framing import framing
 
     missing, table_gap, rare, quotes, combined = framing(paper)
     flag = len(missing) >= 4 or any(x.startswith("result(s)") for x in missing)
     details = ", ".join(missing) or "All six present"
     if table_gap:
-        details += " · Table captions lack performance (33/78)"
+        n = table_ref["n"]
+        details += (f" · No performance in table captions "
+                    f"({n - table_ref['present']}/{n} early papers with table captions also omit it)")
     yield check(
         "LEX.pre2023_missing",
         "Common framing words",

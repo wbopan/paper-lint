@@ -1821,7 +1821,37 @@ def test_section_and_framing_rules():
     from paper_lint.sections import role, citation_keys
     from paper_lint.visuals import themes, label_differences
 
-    stats = json.loads((ROOT / "paper_lint/data/ref_stats.json").read_text())["all"]
+    from paper_lint.sections import balance_sample, imbalance
+    from paper_lint.pdf_parser import CaptionItem
+
+    baseline = json.loads((ROOT / "paper_lint/data/ref_stats.json").read_text())
+    stats = baseline["all"]
+    table_ref = baseline["local"]["table_performance"]
+    assert table_ref == {"present": 32, "n": 76}
+    assert POST_CONCL_RE.match("Acknowledgments and Disclosure of Funding")
+    assert POST_CONCL_RE.match("Acknowledgements and Funding Transparency Statement")
+    assert balance_sample([{"Method": 1}, {"Method": 2}, {"Method": 3}]) == [4.2857, 0, 4.2857]
+    for name in baseline["meta"]["slice_counts"]:
+        group = baseline[name]
+        assert 0 < group["section_imbalance"]["p85"] < group["section_imbalance"]["p95"]
+        assert imbalance({"Introduction": 100}, group) > group["section_imbalance"]["p95"]
+    assert stats["section_imbalance"]["n"] == 149
+    values = {"Conclusion": stats["Conclusion"]["p50"], "conclusion_words": 999, "conclusion_paragraphs": 99}
+    conclusion, = section_checks(values, {"Conclusion": "Conclusion"}, stats)
+    assert conclusion["id"] == "SEC.conclusion" and conclusion["status"] == GOOD
+    values.update(Introduction=stats["Introduction"]["p50"], Conclusion=100)
+    balance, conclusion = section_checks(values, {"Conclusion":"Conclusion", "Introduction":"Intro"}, stats)
+    assert balance["status"] == GOOD and "Conclusion" not in balance["where"]
+    assert conclusion["status"] == REVISION
+    sample = ROOT / "data/corpus_pdfs/neurips2022_spotlight_31c5c1bb.pdf"
+    if sample.exists():
+        from paper_lint.sections import measure_sections
+
+        parsed = parse_paper_pdf(sample)
+        measured, _ = measure_sections(parsed)
+        assert measured["conclusion_words"] == 125 and measured["conclusion_paragraphs"] == 2
+        assert measured["Conclusion"] == round(12500 / 3794, 4)
+        assert any(p.zone == "post_conclusion" and "would like to thank" in p.text for p in parsed.paragraphs)
     assert role("2.1 Prior Work") == "Related Work"
     assert role("3. Methods") == "Method" and role("4. Experiments") == "Experiments"
     assert role("Background") is None
@@ -1867,12 +1897,14 @@ def test_section_and_framing_rules():
         p.text = "The container builds cleanly. We discuss performance respectively."
         paper.sections = [dict(page=4, title="4 Discussion and Conclusions", zone="main_core")]
         paper.abstract_text = "We evaluate a model. It reaches 90%."
-        rows = {x["id"]: x for x in framing_checks(paper)}
+        paper.captions = [CaptionItem("table","1","main_core",1,"Table 1: Results",(0,0,10,10))]
+        rows = {x["id"]: x for x in framing_checks(paper, table_ref)}
         assert len(rows) == 4 and all(x["status"] == IMPROVE for x in rows.values())
+        assert "44/76" in rows["LEX.pre2023_missing"]["value_and_range"]
         assert "The container builds cleanly." in rows["LEX.modern_overused"]["where"]
         assert "90%" in rows["LEX.abstract_framing"]["where"]
         p.text = "Results for performance and differences appear in the container."
-        assert all(x["status"] == GOOD for x in list(framing_checks(paper))[:2])
+        assert all(x["status"] == GOOD for x in list(framing_checks(paper, table_ref))[:2])
 
 
 if __name__ == "__main__":
