@@ -68,8 +68,21 @@ def main():
     default = [r for r in rows if not r["systems"]]
     if len(default) != 149 or Counter(r["columns"] for r in default if r["year"] < 2023) != {1: 54, 2: 48}:
         raise ValueError("Unexpected visual slices")
-    path = ROOT / "paper_lint/data/ref_visual.json"
-    payload = json.dumps(default, allow_nan=False, sort_keys=True, indent=1) + "\n"
+    # The original visual reference excludes Systems. Store the aspect observations
+    # separately so both domains can use the same extraction pass.
+    aspects = []
+    for row in rows:
+        value = row["values"].pop("FG.tall_subplot", None)
+        if value is not None:
+            metadata = {k: row[k] for k in ("digest", "columns", "year", "systems")}
+            aspects.append(dict(metadata, values={"FG.tall_subplot": value}))
+    publish("ref_visual.json", default)
+    publish("ref_aspect.json", aspects)
+
+
+def publish(name, rows):
+    path = ROOT / "paper_lint/data" / name
+    payload = json.dumps(rows, allow_nan=False, sort_keys=True, indent=1) + "\n"
     with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as f:
         f.write(payload)
     Path(f.name).replace(path)

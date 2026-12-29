@@ -1,0 +1,902 @@
+[
+ {
+  "columns": 1,
+  "digest": "a93c9abe9be90638d07f5b2d932f6217c2cbb1a182ee21a2a89a8b4647324975",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 2.0029586
+  },
+  "year": 2020
+ },
+ {
+  "columns": 1,
+  "digest": "16b9bd009e35154314fbc2810dc0758ceb38404680bb93b22efd07fb8453ae4e",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 0.9857938
+  },
+  "year": 2020
+ },
+ {
+  "columns": 1,
+  "digest": "ff2028582d1a375664db558d2fefe29f27a91e721d09d8250ceb882b58fcb05b",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 0.9999995
+  },
+  "year": 2020
+ },
+ {
+  "columns": 1,
+  "digest": "9ed3963efea494ca3b5609ccc64bd0d5a89e6127b84192493085052616d0ccd0",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.2502348
+  },
+  "year": 2020
+ },
+ {
+  "columns": 1,
+  "digest": "622d24556d2b87e81955bd3ff8cbf8dcc3053de41f4aa6d2758016a6b3bb7697",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 2.1247041
+  },
+  "year": 2020
+ },
+ {
+  "columns": 1,
+  "digest": "a4384c438155b5340eb7449adb19f308d0ecb7f666ffd24cf957bad32dbb8973",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.2733759
+  },
+  "year": 2020
+ },
+ {
+  "columns": 1,
+  "digest": "d88871bcc07eedaac9df87459b528daef9899c3c97a5b4c3795f351b5ae3c673",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.3423181
+  },
+  "year": 2021
+ },
+ {
+  "columns": 1,
+  "digest": "0f09c4de0674704447e811140092f195d36d25b4a3e6bdde38e1dd601786b6d2",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 0.9209645
+  },
+  "year": 2021
+ },
+ {
+  "columns": 1,
+  "digest": "fb3b86dd9536cd6d44c2b6d4dbbdd81fe9ff35edf1ea31fe8058905c304bc22a",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 0.7832671
+  },
+  "year": 2021
+ },
+ {
+  "columns": 1,
+  "digest": "d1174a95496bea83a9e61becdb72293ae6ae4d81dc961bfa30030203f5dce8cf",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.8235294
+  },
+  "year": 2021
+ },
+ {
+  "columns": 1,
+  "digest": "7b6062bc740ab02e900d88008f2c4307f7520f75828199c9cab68aeae81f7afa",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.5154927
+  },
+  "year": 2021
+ },
+ {
+  "columns": 1,
+  "digest": "45a455e0ca762ed58437f746900e78d06164f05ff2a117e519e213b3670a620d",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.8741147
+  },
+  "year": 2021
+ },
+ {
+  "columns": 1,
+  "digest": "697f3120e5a8fde375a6de2493d7cd9353068f069261b9270540521d3afc8a0c",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.1280783
+  },
+  "year": 2021
+ },
+ {
+  "columns": 1,
+  "digest": "e36f7527dc44392c180f69c66e13bb317faa8839d1719cc6609638d32538e5d5",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 0.6262136
+  },
+  "year": 2022
+ },
+ {
+  "columns": 1,
+  "digest": "fa54f5632ff430356be7ca638dc11645b31a8a9f387e93fab52ac18a1c52bd44",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.3419909
+  },
+  "year": 2022
+ },
+ {
+  "columns": 1,
+  "digest": "e6493b8cfe22ae6fd48ee9281cd064a19ea135a207b5916da931224f4a569e8f",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.7048875
+  },
+  "year": 2022
+ },
+ {
+  "columns": 1,
+  "digest": "380402ea0cf5838c08c951d1eb0f557d8936351fb88a887b245cb1beb4769482",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.15
+  },
+  "year": 2022
+ },
+ {
+  "columns": 1,
+  "digest": "295c8614f2d2d0c4314d2867559af2057a82ea8b7a184653b6778363286515f2",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.0264901
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "008ac898763f105a086f7720b1e685161852c9a51864a6270baa8d684fb520d1",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 0.9958142
+  },
+  "year": 2021
+ },
+ {
+  "columns": 2,
+  "digest": "c9d9f8a4fc7fabd12534630f3268a3dff52eae611eefbebd501f78718ca07c21",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.1986532
+  },
+  "year": 2021
+ },
+ {
+  "columns": 2,
+  "digest": "2f6c9ac20c918a2f7e905fd55909d7b26fdb2d20f61c6240d4ab114dd8ecd12f",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.3398438
+  },
+  "year": 2021
+ },
+ {
+  "columns": 2,
+  "digest": "a466d10f92c0e5bb147aa24c78b4c3d42f48ac58b94de0d3035591929eaa85ba",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.0979929
+  },
+  "year": 2021
+ },
+ {
+  "columns": 2,
+  "digest": "bd477a0590dfbd3e0a5523a2f4e86ce2554d2e141bc8e5510bab0935ebebc3fe",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 0.9385054
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "00edde10fcd8981a6286eacf136a236bfb9fe3de896f0def9f43ec3226e69a23",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.3611111
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "104180d002e776622aeb911b01fb9fdbe17a1782f977acbd922bc310f6e06908",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.1196587
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "d2fe46f7a8acb8b6cf448590cd60cd22f67367486aa6381a30c7ab1c60b796d4",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.3392857
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "a779590498a0754ebf873de5b0fb3ea4c677c6c651b464f8acee9842a8908320",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.4648649
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "c4460d46f1d0a5a892e526132d5e9ed7509d316ba8ea72866cc9e5845f84ed04",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.0264896
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "43f53ccac9f39e73b233b97f2a22941742bc2561515c52efa3dd51aae9b0313d",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.4548316
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "d9edfeb3bc0f1e9e048342a602d61cd945513a9b37fdd9ca5780429e5d821770",
+  "systems": true,
+  "values": {
+   "FG.tall_subplot": 1.2237575
+  },
+  "year": 2021
+ },
+ {
+  "columns": 2,
+  "digest": "132e264cb110ed930422c4a8782650da2d0597f7897111fd8f9a4db97b4c1279",
+  "systems": true,
+  "values": {
+   "FG.tall_subplot": 1.8595063
+  },
+  "year": 2021
+ },
+ {
+  "columns": 2,
+  "digest": "fb9c62809066387d12ef962ab8fc2e2c6494bda8c81dd2d5ca5ad0f9bc815a1c",
+  "systems": true,
+  "values": {
+   "FG.tall_subplot": 1.6916238
+  },
+  "year": 2021
+ },
+ {
+  "columns": 2,
+  "digest": "f2753209394a6b6afb81b3293d31942814ac893a8e7adf7c1f284412646647d6",
+  "systems": true,
+  "values": {
+   "FG.tall_subplot": 0.9243306
+  },
+  "year": 2021
+ },
+ {
+  "columns": 2,
+  "digest": "191b5939a62c34491639152cfa44ff1495fc949648c8150543896b5bb8a19f42",
+  "systems": true,
+  "values": {
+   "FG.tall_subplot": 1.354774
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "b0585f08fbb081755f4f71b32f83cc7eb0f84aba38aca5ef25af5940fb5064f5",
+  "systems": true,
+  "values": {
+   "FG.tall_subplot": 0.9999996
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "7dc5fa793d1fc98478b9dbf3b614b86ddb3e1fff18d4d5119d65f2327215ea07",
+  "systems": true,
+  "values": {
+   "FG.tall_subplot": 1.6423062
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "4b05be6e47afbde006f2ff2eade0ffc65d9abc50faf626d0e414ad5bfb09d6ea",
+  "systems": true,
+  "values": {
+   "FG.tall_subplot": 0.8055439
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "d1f74952d1db0704028d728b6aef8a6e73a195a0e8a7fe3f8c6499fb900088f4",
+  "systems": true,
+  "values": {
+   "FG.tall_subplot": 1.5656568
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "e1ef406ebc5f9151580966adffab2e4a9c8a9c4310bc179836e9fa4f108b00a8",
+  "systems": true,
+  "values": {
+   "FG.tall_subplot": 1.6103894
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "abbe4d3d140e202ddffa55456be5fe05029bab86b85ddbd798f9325ee4e005f8",
+  "systems": true,
+  "values": {
+   "FG.tall_subplot": 2.363636
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "a2bf9967f4647e591a237dd09e15e13b494f437ba5a71489e4ed203d13bcad68",
+  "systems": true,
+  "values": {
+   "FG.tall_subplot": 3.7758321
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "ed1c642e62e585cb1de82510a28d2c8e98d4425b41c88021d2cdb7092cd61250",
+  "systems": true,
+  "values": {
+   "FG.tall_subplot": 1.1323051
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "562dfa360e7c1332fc722fd7f9d014702806c35f397dbd0c8029f37bf22455e5",
+  "systems": true,
+  "values": {
+   "FG.tall_subplot": 1.0264901
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "c73f74d3aa45bd47c98eb3eeb7ee745e1afc2d8dac60cb05208b81025cc91980",
+  "systems": true,
+  "values": {
+   "FG.tall_subplot": 2.4603175
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "1066fd378da7bbc76097294c04eade2c9d44b384700caba3bd3816e6f80143cc",
+  "systems": true,
+  "values": {
+   "FG.tall_subplot": 4.1743928
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "444055196b31acfca48a26dfdb2d210090ef9530581b380789132241d253f926",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 3.0794701
+  },
+  "year": 2021
+ },
+ {
+  "columns": 2,
+  "digest": "494c19a0dc060cfb4f21dca4c2cfe4c20e97d9f638784a24c58c5cebd84e5f5a",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.3422213
+  },
+  "year": 2021
+ },
+ {
+  "columns": 2,
+  "digest": "b52b5a195daeb526a210a4a7819ba4338f8f8f1379f79fa20642171da00f03b4",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.2594195
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "f0f8dbb0e05240940780c7f862383fe32b44d735873821dd078b8d99ac1807bb",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.5397345
+  },
+  "year": 2021
+ },
+ {
+  "columns": 2,
+  "digest": "840620fb9e10f9c3a40e24a264a1f8f1a00d757b1b36b57119c955107d897a28",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.6747815
+  },
+  "year": 2020
+ },
+ {
+  "columns": 2,
+  "digest": "68bb0835c84de0d298f2b4d7bded1af4556e03c44f9e8f5815cee6592bc59bf3",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.2916667
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "fc4a6546a7a27632ef69b0c0c764a7db6dbc2d2380f62c2df542978b5388598e",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.2348064
+  },
+  "year": 2021
+ },
+ {
+  "columns": 2,
+  "digest": "6a00148d1034a556d6c5a69a289bd659cd98da48304c2bdf575e78e853ed2481",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.1458501
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "4ba1683b90e297efa596854c775292b71a7dcd4c3e0ffc8afa1f1e21fe4e0e4b",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.539735
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "03332ed8fe8b0994518327cf205b3da0c76e9d1a94cae3473f1c8f9531918f51",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 0.8596875
+  },
+  "year": 2021
+ },
+ {
+  "columns": 2,
+  "digest": "335eb3b5df141af5d808a6716093e5c3410ca95472ab6d4b2f41965ea98b63f8",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.3686532
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "2535437fd05477046953a04d0e03e93a933f46c98357d7ee3d575ee5781af6c4",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.3419912
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "fba055ee960dfb90ccd87c194a36c6d8eec208354e77023e73bf101ebd0c07af",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 0.9999999
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "7ef3d398c61929549d4a842ad015e62405c4dc843afb528a2923ccf9fd51ce62",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.1782178
+  },
+  "year": 2022
+ },
+ {
+  "columns": 1,
+  "digest": "2229b61e181d90b632934925755acd5f38a55d21e4f8b3288d8542bd337e3024",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.345733
+  },
+  "year": 2021
+ },
+ {
+  "columns": 1,
+  "digest": "97c4def15f0754d68bbe861e8159da03cb80e69e641ed91b20c905fe7223cf07",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.3443983
+  },
+  "year": 2021
+ },
+ {
+  "columns": 1,
+  "digest": "6a27707a765582c70798ef05738b11f025fea469c92f97449157da0b235ec59f",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.3419907
+  },
+  "year": 2022
+ },
+ {
+  "columns": 1,
+  "digest": "4341e823e4c51c7d3ab1bb91d1f10ca8426e61b29dde5a12ea43be56f92e1012",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 0.9429316
+  },
+  "year": 2022
+ },
+ {
+  "columns": 1,
+  "digest": "93e8a418566c716ac2131cf65982a3777c0df04ab87a3587a57e43189d747333",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.207792
+  },
+  "year": 2022
+ },
+ {
+  "columns": 1,
+  "digest": "63f310b237ce086c68c00dfb0df5db2389c0f1add90b4ce40d10106327fa6dae",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.3253008
+  },
+  "year": 2022
+ },
+ {
+  "columns": 1,
+  "digest": "d1af76ee42a178c96e01a291c9b21e9bda74f5805a671b33504afa7018a5e1ad",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.5097403
+  },
+  "year": 2022
+ },
+ {
+  "columns": 1,
+  "digest": "0fd4f9cf29c4a9f1ff06b4eba61e36eecbc7b8b80ea3acb775cf9916022bd3c4",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.207792
+  },
+  "year": 2022
+ },
+ {
+  "columns": 1,
+  "digest": "40225bb5a0974119fabb88cf7dee00642af01d2f064c3f9c3ac7296391dabe51",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.4090911
+  },
+  "year": 2022
+ },
+ {
+  "columns": 2,
+  "digest": "7cd9673c37640011d38ef4b8595f5e1e09a85b1f803a3734f19c97ca66c75b9e",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.1764203
+  },
+  "year": 2023
+ },
+ {
+  "columns": 2,
+  "digest": "9308930c0fe31b344c6fd017ea327696b185158b3b517c9d8631f0581a9d0081",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.0
+  },
+  "year": 2023
+ },
+ {
+  "columns": 2,
+  "digest": "b287adca11d8126e86dfd6facf162f74f2f6dcfefdef9130af7dde35b08e1d1d",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.3419912
+  },
+  "year": 2023
+ },
+ {
+  "columns": 2,
+  "digest": "d1818119322dd7382777f478e6005c0af9262650e3a356d2d5ff8ceff135f260",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.0896507
+  },
+  "year": 2023
+ },
+ {
+  "columns": 2,
+  "digest": "37e56bc04dd2cc472f742080329e7301964e7006886442fed7f754fe543bcc50",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.2599278
+  },
+  "year": 2023
+ },
+ {
+  "columns": 2,
+  "digest": "f7ec3f17583ce26baf169e669c7e587950d9bd846a9c883f54c4e0d55e5cb05d",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 0.608921
+  },
+  "year": 2023
+ },
+ {
+  "columns": 2,
+  "digest": "799e2c7bcc649fee7ac4e775ef5330323c69a82ab66c4e9604f2aa93abcc5d04",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 0.7066275
+  },
+  "year": 2023
+ },
+ {
+  "columns": 2,
+  "digest": "19916a1e0ee6073bfda34f3cbd018b04ca9e463afd49d77930376bcce1e36f84",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.359173
+  },
+  "year": 2023
+ },
+ {
+  "columns": 2,
+  "digest": "9813e9780645fddd6a4a4c5ab339023da3cc595460f2468d68ace7e45dc8f247",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.0264891
+  },
+  "year": 2023
+ },
+ {
+  "columns": 2,
+  "digest": "1ccf588da6bf25b3afc25168f89d9bf6019926228229e2e9fca87c46e1dbcb3d",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 2.7069842
+  },
+  "year": 2023
+ },
+ {
+  "columns": 2,
+  "digest": "cdfb1bbdf3fe64a1ffafcbd62747fa238a945afa106a784dad34227f93f10acd",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.1450686
+  },
+  "year": 2023
+ },
+ {
+  "columns": 2,
+  "digest": "4c7514de41a569370c57ce533dd321ee46fe04aa2244ff36649f39f7acb505e2",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.3419913
+  },
+  "year": 2023
+ },
+ {
+  "columns": 2,
+  "digest": "3440924026aeb4aaaefaf0eb9554ddf73e74fc9da277a313b6c7e9d27e47091e",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.9647361
+  },
+  "year": 2023
+ },
+ {
+  "columns": 2,
+  "digest": "9cfcc6f5f542928ce8805773a734b87974734a1bd4a6570cf8173d977fffb876",
+  "systems": true,
+  "values": {
+   "FG.tall_subplot": 1.8533956
+  },
+  "year": 2023
+ },
+ {
+  "columns": 2,
+  "digest": "33d478d39790d9c2f8080fe5c7a73de15b55f074082690af5c95c978011745f1",
+  "systems": true,
+  "values": {
+   "FG.tall_subplot": 1.062339
+  },
+  "year": 2023
+ },
+ {
+  "columns": 2,
+  "digest": "eff2a872f5971f724845bd61c6297750b840c392c79048ed5e5dc9ccb438617b",
+  "systems": true,
+  "values": {
+   "FG.tall_subplot": 1.9253893
+  },
+  "year": 2023
+ },
+ {
+  "columns": 2,
+  "digest": "22efa3fad4de430da9cffe2ba90c66f9dc487f0178608d03865cbc8db363e488",
+  "systems": true,
+  "values": {
+   "FG.tall_subplot": 0.6911149
+  },
+  "year": 2023
+ },
+ {
+  "columns": 1,
+  "digest": "e57d638251729cccc6539374cb0eb438fce6db08d6b347c08237b461315bd40e",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.0
+  },
+  "year": 2023
+ },
+ {
+  "columns": 1,
+  "digest": "87e19f38c76f134f2248571e077a86e8ef9d2702127e6e32447086a97850f05c",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.6508664
+  },
+  "year": 2023
+ },
+ {
+  "columns": 1,
+  "digest": "d50525ca6e46e7a9a4b12a6989a2596ebc9811c6ac26a212d5de23be680180b6",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 0.6988842
+  },
+  "year": 2023
+ },
+ {
+  "columns": 1,
+  "digest": "0b9af177e35368458415833a6824a8a4a61ffa84a24a1910c5de6938e1d21b9c",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.1221329
+  },
+  "year": 2023
+ },
+ {
+  "columns": 1,
+  "digest": "0fd48a7dfe58a70f0aff72e0ae161ad63e998dd34a9efea1c5bbee781d78a6e7",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.539735
+  },
+  "year": 2023
+ },
+ {
+  "columns": 1,
+  "digest": "9f2e1c0b5245e3d1771256db522179dfe7898d34c5477739c861c51cd754bd48",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 0.9669832
+  },
+  "year": 2023
+ },
+ {
+  "columns": 1,
+  "digest": "4715b2b2acc5458b06be8a3d4121ef9236c8287ab3cb4c1e2153ed83636f0861",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.3686533
+  },
+  "year": 2023
+ },
+ {
+  "columns": 1,
+  "digest": "d5b697fceeb0db7cd6049f9183483643f6a7ad523564748cff55c92eeee24e56",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.3589271
+  },
+  "year": 2023
+ },
+ {
+  "columns": 1,
+  "digest": "1e1b818d80330c4ccfd840ecdbe87a5d7915eec8bd29a2d2df1310646ff12e12",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.8789852
+  },
+  "year": 2023
+ },
+ {
+  "columns": 1,
+  "digest": "427888b2217ed24fe1826320dcf2e6fc46dc0bd1d10a8beac282181ab89c583f",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.0620298
+  },
+  "year": 2023
+ },
+ {
+  "columns": 1,
+  "digest": "8816351a651bec99960f140bec9c362c0aab0906276da4ea7415b55d305b2596",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.186722
+  },
+  "year": 2023
+ },
+ {
+  "columns": 1,
+  "digest": "220f582cbb43b1011965247ab01c7b45125dc93bd0476d444fb34caf510e45b1",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 0.25
+  },
+  "year": 2023
+ },
+ {
+  "columns": 1,
+  "digest": "e97611d6a6a58b372a3720c464abc3a4a4b2e155605ad6622f8b08908c9a41c4",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.1182432
+  },
+  "year": 2023
+ },
+ {
+  "columns": 1,
+  "digest": "3b54deba86adf51a558d83b4c9af4a48881b82b17866f12e0a62c9e7e2920418",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.0000001
+  },
+  "year": 2023
+ },
+ {
+  "columns": 1,
+  "digest": "8e6f26a05690f4a5d5957e3776a3030010fefacdeba7c29318dba109c9b9a024",
+  "systems": false,
+  "values": {
+   "FG.tall_subplot": 1.3408236
+  },
+  "year": 2023
+ }
+]

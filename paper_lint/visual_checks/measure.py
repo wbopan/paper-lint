@@ -35,10 +35,10 @@ MEANS = {
     "place.turn_next",
 }
 COUNTS = {"TB.yesno_matrix", "TB.tiny_fullwidth"}
-MINIMA = {"FG.squashed_subplot", "face.heading_gap", "rhythm.wider"}
+MINIMA = {"FG.tall_subplot", "FG.squashed_subplot", "face.heading_gap", "rhythm.wider"}
 
 
-def measure(p):
+def measure(p, *, aspect_limit=None):
     samples = defaultdict(list)
     details = {}
     palettes = []
@@ -230,6 +230,8 @@ def measure(p):
                 loc = f"{int(total)}/{len(items)} · " + loc
         else:
             val, loc = (min if key in MINIMA else max)(items)
+            if key == "FG.tall_subplot" and aspect_limit is not None and val < aspect_limit:
+                loc = " · ".join(s for v, s in items if v < aspect_limit)
             if key == "tab.rule_heavy":
                 loc = ", ".join(f"{s} {v:.3f} pt" for v, s in items)
         values[key] = round(float(val), 7)

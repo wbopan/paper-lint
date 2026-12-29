@@ -163,6 +163,12 @@ def figure(page, b, paths, spans, cap_em, images, add):
             ) >> 8
             ink.append(1 - gray.mean() / 255)
             areas.append(r.get_area())
+        ratio = r.width / r.height
+        add(
+            "FG.tall_subplot",
+            ratio,
+            f"frame {j} at ({r.x0:.1f}, {r.y0:.1f}) pt, {r.width:.1f} × {r.height:.1f} pt, w/h = {ratio:.3f}",
+        )
         if tick:
             add("FG.squashed_subplot", r.height / tick, f"frame {j}, {r.height:.2f} pt / {tick:.2f} pt ticks")
     if len(areas) > 1:

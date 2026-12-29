@@ -1,4 +1,4 @@
-# paper-lint 1.8.0
+# paper-lint 1.8.1
 
 > Use these diagnostics to improve readability and presentation. Avoid edits made only to change a number, and tell the user when a warning does not fit the paper.
 
@@ -90,9 +90,11 @@ The caption check quotes noun stacks with at least four components, counting hyp
 
 ## Printed visuals
 
-The figure pillar also checks main-body geometry directly in the compiled PDF. It compares the draft with measurable papers of the same column layout from 2020–22, independently of the writing slice. The pool has 48 two-column and 54 one-column papers before excluding a matching PDF. The report shows the actual sample size for each rule. Missing evidence appears as Visual N/A in coverage and null in raw metrics, outside the scored list.
+The figure pillar also checks main-body geometry directly in the compiled PDF. It compares the draft with measurable papers of the same column layout from 2020–22, independently of the writing slice except for the Systems option below. The pool has 48 two-column and 54 one-column papers before excluding a matching PDF. The report shows the actual sample size for each rule. Missing evidence appears as Visual N/A in coverage and null in raw metrics, outside the scored list.
 
 These are review prompts. They never block strict mode. Most compare against one tail of the distribution. Same-level heading gaps use both tails. All-open frames and missing notes after page one report occurrence rates. The latter applies only to two-column papers. Page-one note blocks are counted separately because they can contain author information.
+
+In 1.8.1, `FG.tall_subplot` compares the smallest axes width divided by height with P10 for the same column layout. The early ML/NLP samples contain 25 two-column papers and 27 one-column papers with detected frames. With `--domain systems`, this check uses 16 early two-column Systems papers and has no one-column reference. Locations give each flagged frame’s top-left corner and size in PDF points. Frame numbers follow detection order and may differ from lettered panel labels.
 
 Panel comparisons use independently detected axes frames, including insets. Tick size, panel lettering and arrowheads require native PDF evidence. Mixed image and vector figures retain their native geometry. Solid-color comparisons use repeated printed pixels and may exclude photographs. Table heading overhang requires aligned body rows. A full-width table on a one-column page is inapplicable.
 

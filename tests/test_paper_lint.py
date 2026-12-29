@@ -1356,7 +1356,7 @@ def test_v12_parser_and_cli():
         subprocess.check_output(
             cmd + ["--version"], cwd=ROOT, text=True, timeout=30
         ).strip()
-        == "paper-lint 1.8.0"
+        == "paper-lint 1.8.1"
     )
     with tempfile.TemporaryDirectory() as td:
         path = Path(td) / "sample.pdf"
@@ -1752,7 +1752,7 @@ def test_v13_corpus_and_checks():
             assert "74/259" in rows["spacy_noun_subject_verb_pct"]["where"]
             assert "10 explicit + 2 inline" in rows["explicit_example_share"]["where"]
             from paper_lint.visual_checks import RULES
-            assert len(RULES) == 26 and RULES.keys() <= rows.keys()
+            assert len(RULES) == 27 and RULES.keys() <= rows.keys()
             assert all(not rows[k]["blocks_gate"] for k in RULES)
             from paper_lint.extensions import TEXT, VISUAL
             extra = TEXT.keys() | VISUAL.keys()
@@ -2644,11 +2644,12 @@ def test_v17_visual_reference():
 
     rows = json.loads((ROOT / "paper_lint/data/ref_visual.json").read_text())
     assert len(rows) == len({r["digest"] for r in rows}) == 149
-    assert {k for r in rows for k in r["values"]} == RULES.keys()
+    legacy = RULES.keys() - {"FG.tall_subplot"}
+    assert len(legacy) == 26 and {k for r in rows for k in r["values"]} == legacy
     for columns, count in [(1, 54), (2, 48)]:
         group = [r for r in rows if r["year"] < 2023 and r["columns"] == columns]
         assert len(group) == count
-        for key in RULES:
+        for key in legacy:
             pool = peers(rows, key, columns, "")
             assert pool == [r["values"][key] for r in group if key in r["values"]]
             if pool:
@@ -3041,7 +3042,87 @@ def test_v18_staggered_captions():
         assert .30 < values["cap.figure_height"] < .32
 
 
+def test_v181_tall_subplot():
+    import pymupdf as pm
+    from markdown_it import MarkdownIt
+    from paper_lint.checks import GOOD, IMPROVE
+    from paper_lint.visual_checks import checks
+
+    key = "FG.tall_subplot"
+
+    def inspect(path, widths, two, opacity=1, domain="all"):
+        with pm.open() as doc:
+            for i in range(2):
+                page = doc.new_page(width=612, height=792)
+                if i:
+                    for j, width in enumerate(widths):
+                        x, y = 82 + 97 * j, 75
+                        page.draw_rect((x, y, x + width, y + 100), width=.6, stroke_opacity=opacity)
+                        for k in range(3):
+                            xx, yy = x + k * width / 2, y + k * 50
+                            page.draw_line((x - 3, yy), (x, yy), width=.5, stroke_opacity=opacity)
+                            page.draw_line((xx, y + 100), (xx, y + 103), width=.5, stroke_opacity=opacity)
+                            page.insert_text((x - 10, yy + 2), str(2 - k), fontsize=7)
+                            page.insert_text((xx - 2, y + 111), str(k), fontsize=7)
+                        page.draw_line((x + 2, y + 98), (x + width - 2, y + 2), color=(.7, .1, .1))
+                    page.insert_text((70, 210), "Figure 1: Results of the experiment.", fontsize=9)
+                else:
+                    page.insert_text((70, 77), "1 Introduction", fontname="hebo", fontsize=12)
+                for x in ([70, 320] if two else [70]):
+                    for y in range(240 if i else 100, 722, 13):
+                        page.insert_text((x, y), "We compare several methods in this study." * (1 if two else 2),
+                                         fontsize=10)
+            doc.save(path)
+        paper = parse_paper_pdf(path)
+        assert paper.parse_integrity_ok and paper.is_two_col == two and (not widths or paper.figure_regions)
+        result = {"paper": {"sha256": ""}, "coverage": {"slice": domain, "notes": []}, "raw_metrics": {}}
+        rows = {r["id"]: r for r in checks(paper, result)}
+        if not opacity or not widths:
+            assert key not in rows and result["raw_metrics"][key] is None
+            assert any("Visual N/A" in n and key in n for n in result["coverage"]["notes"])
+            return
+        row = rows[key]
+        assert row["priority"] == "Mid" and not row["blocks_gate"] and row["evidence_scope"] == "point"
+        assert result["raw_metrics"][key] == min(widths) / 100
+        assert "**" not in MarkdownIt().render(row["where"])
+        return row
+
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "frames.pdf"
+        row = inspect(path, [80, 72], True)
+        assert row["status"] == IMPROVE and "**Figure 1 p.2**" in row["where"]
+        assert "80.0 × 100.0 pt" in row["where"] and "w/h = 0.720" in row["where"]
+        assert inspect(path, [125], True)["status"] == GOOD
+        assert inspect(path, [96], True)["status"] == IMPROVE
+        assert inspect(path, [96], False)["status"] == GOOD
+        assert "Systems" in inspect(path, [80], True, domain="systems")["criterion"]
+        inspect(path, [80], True, opacity=0)
+        inspect(path, [], True)
+
+
+def test_v181_aspect_reference():
+    import numpy as np
+    from paper_lint.visual_checks import decision, peers
+
+    key = "FG.tall_subplot"
+    rows = json.loads((ROOT / "paper_lint/data/ref_aspect.json").read_text())
+    assert len(rows) == len({r["digest"] for r in rows}) == 100
+    assert all(set(r["values"]) == {key} and r["values"][key] > 0 for r in rows)
+    for systems, columns, n, p10, loo in [
+        (False, 1, 27, .93414476, 4), (False, 2, 25, .99748848, 4), (True, 2, 16, .9621651, 2),
+    ]:
+        group = [r for r in rows if r["systems"] == systems and r["columns"] == columns]
+        pool = peers(group, key, columns, "")
+        assert len(pool) == n and math.isclose(np.percentile(pool, 10), p10)
+        assert not decision(key, np.percentile(pool, 10), pool)[0]
+        early = [r for r in group if r["year"] < 2023]
+        assert sum(decision(key, r["values"][key], peers(group, key, columns, r["digest"]))[0]
+                   for r in early) == loo
+
+
 if __name__ == "__main__":
+    test_v181_aspect_reference()
+    test_v181_tall_subplot()
     test_v18_staggered_captions()
     test_v18_side_captions()
     test_v18_boundaries()

@@ -20,6 +20,7 @@ HIGH = {
     "pxplot.panel_size",
 }
 LOWER = {
+    "FG.tall_subplot",
     "FG.squashed_subplot",
     "LY.para_height_uniform",
     "sw.drift",
@@ -95,6 +96,12 @@ RULES = {
         "Gray share of dark neutral figure text",
         "Muted text can become hard to read in print.",
         "Review annotation and tick contrast at final size.",
+    ),
+    "FG.tall_subplot": (
+        "",
+        "Minimum axes width relative to height",
+        "A tall frame can crowd horizontal comparisons.",
+        "Check the x-axis spacing. Widen the panel or reduce its height if the data allow.",
     ),
     "FG.squashed_subplot": (
         "×",
@@ -236,7 +243,24 @@ def checks(paper, result):
     ):
         raise ValueError("Invalid visual reference data")
     columns = 1 + int(paper.is_two_col)
-    values, where, details = measure(paper)
+    digest = result["paper"]["sha256"]
+    systems = result["coverage"]["slice"] == "systems"
+    aspects = json.loads(Path(__file__).parents[1].joinpath("data/ref_aspect.json").read_text())
+    aspect_key = "FG.tall_subplot"
+    if (
+        len(aspects) != 100
+        or len({r["digest"] for r in aspects}) != 100
+        or sum(r["systems"] for r in aspects) != 20
+        or any(
+            r["columns"] not in (1, 2)
+            or not 0 < r["values"][aspect_key] < np.inf
+            for r in aspects
+        )
+    ):
+        raise ValueError("Invalid axes aspect reference data")
+    aspect_sample = peers([r for r in aspects if r["systems"] == systems], aspect_key, columns, digest)
+    limit = np.percentile(aspect_sample, 10) if aspect_sample else None
+    values, where, details = measure(paper, aspect_limit=limit)
     raw = result["raw_metrics"]
     raw["visual_geometry"] = details
     missing = []
@@ -245,14 +269,15 @@ def checks(paper, result):
             raw[key] = None
             missing.append(key)
             continue
-        sample = peers(rows, key, columns, result["paper"]["sha256"])
+        sample = aspect_sample if key == aspect_key else peers(rows, key, columns, digest)
         raw[key] = values.get(key)
         if key not in values or not sample:
             missing.append(key)
             continue
         value = values[key]
         flag, criterion = decision(key, value, sample)
-        criterion += f" · 2020–22, {columns}-column, n={len(sample)}"
+        domain = "Systems, " if key == aspect_key and systems else ""
+        criterion += f" · 2020–22, {domain}{columns}-column, n={len(sample)}"
         row = check(key, title, IMPROVE if flag else GOOD, display(key, value), why, where[key], criterion)
         row.update(priority="High" if key in HIGH else "Mid", suggestion=advice)
         yield row
