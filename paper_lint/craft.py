@@ -37,14 +37,18 @@ def _shape(d):
     return ""
 
 
-def _legend(paths, spans):
+def _legend(paths, spans, *, grayscale=False):
     # Pair a horizontal label with its immediate left swatch or short line.
     samples = []
     for d in paths:
         r = d["rect"]
         line = r.height < 0.1 and d["color"]
         color = d["color"] if line else d["fill"]
-        if color and max(color) > min(color) and 0 < r.width <= 60 and r.height <= 18:
+        if not color or (max(color) == min(color)) != grayscale:
+            continue
+        if grayscale and (line or max(color) == 1 or not _shape(d) or d["fill_opacity"] != 1):
+            continue
+        if 0 < r.width <= 60 and r.height <= 18:
             samples.append((d, color, d["stroke_opacity"] if line else d["fill_opacity"]))
     entries = []
     for s in spans:
@@ -88,14 +92,16 @@ def _series(keys, tables):
     return {k: next(iter(v)) for k, v in names.items() if len(v) == 1}
 
 
-def _swaps(a, b):
+def _swaps(a, b, *, shapes_only=False):
     """Compare both raw and white-backed colours in Lab and CIEDE2000."""
     for x, y in combinations(sorted(a.keys() & b.keys()), 2):
         old, new = (a[x], a[y]), (b[x], b[y])
-        if any(p[1] == q[1] for p, q in (old, new)):
-            continue
         original, changed = [tuple(v[3] for v in pair) for pair in (old, new)]
         swapped = all(original) and original[0] != original[1] and original == changed[::-1]
+        if shapes_only or any(p[1] == q[1] for p, q in (old, new)):
+            if swapped:
+                yield f"{old[0][0]} → {new[0][0]}, {old[1][0]} → {new[1][0]} (marker shapes exchanged)"
+            continue
         rgb = np.array([v[1] for v in old + new])
         if np.array_equal(rgb[:2], rgb[2:]) and not swapped:
             continue
@@ -332,6 +338,7 @@ def craft_checks(parsed):
 
     hits = defaultdict(list)
     figures = []
+    monochrome = []
     labels = {
         s.lower().replace("−", "-").replace("–", "-")
         for t in parsed.tables
@@ -361,6 +368,10 @@ def craft_checks(parsed):
                 if d["fill"] and (i >= len(events) or events[i] != ("fill-path", tuple(d["rect"]))):
                     continue
                 paths.append(d)
+            # Keep neutral symbols separate from colour matching and occlusion.
+            neutral = _legend(paths, spans, grayscale=True)
+            if 2 <= len(neutral) <= 80:
+                monochrome.append((loc, _series(neutral, labels)))
             keys = _legend(paths, spans)
             if 2 <= len(keys) <= 80:
                 figures.append((loc, _series(keys, labels)))
@@ -368,9 +379,10 @@ def craft_checks(parsed):
                     hits["FG.covered"].append(f"{loc} {item}")
             for item in _borders(page, paths, spans, log):
                 hits["FG.border"].append(f"{loc} “{item}”")
-        for (loc, left), (other, right) in combinations(figures, 2):
-            for item in _swaps(left, right):
-                hits["FG.legend_swap"].append(f"{loc} → {other} {item}")
+        for group in (figures, monochrome):
+            for (loc, left), (other, right) in combinations(group, 2):
+                for item in _swaps(left, right, shapes_only=group is monochrome):
+                    hits["FG.legend_swap"].append(f"{loc} → {other} {item}")
         for t in parsed.tables:
             for item in _reflow(doc[t.page - 1], t.bbox):
                 hits["TB.reflow"].append(f"Table {t.caption_num}, p.{t.page} try “{item}”")

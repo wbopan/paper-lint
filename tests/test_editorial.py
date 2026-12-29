@@ -102,3 +102,73 @@ def test_all_short_lines_reported():
     assert row["priority"] == "Mid" and not row["blocks_gate"]
     assert row["where"].count("¶") == len(expected)
     assert all(p.last_line_text in row["where"] for p in expected)
+
+
+def test_signed_display_evidence_and_single_action():
+    from paper_lint.llm_lint.checker import _verbatim
+
+    quote = "Figure 1 shows the measured result."
+    fact = "The measured change is −2.5 points."
+    item = Display("[Figure 1, p.2]", fact, [quote])
+    batch = dict(items=[item])
+    raw = dict(rule="NP.3", display=item.label, existing=quote, search=quote,
+               difference="Replace the generic preview.", support=fact)
+    replacement = 'Replace with "The measured change is -2.5 points."'
+    assert _allowed(dict(raw, suggestion=replacement), batch)
+    assert _allowed(dict(raw, suggestion="Trim the sentence."), batch)
+    for value in ["+2.5 points", "2.5 points", "-2.5%", "-25 points", "-2.5 POINTS"]:
+        altered = replacement.replace("-2.5 points", value)
+        assert not _allowed(dict(raw, suggestion=altered), batch)
+        assert not _allowed(dict(raw, suggestion=altered, support=altered.split('"')[1]), batch)
+    for action in ["Trim the preview and add a takeaway sentence.",
+                   replacement + " and add a new caveat.",
+                   replacement + ' Replace with "some other sentence".',
+                   'Remove the sentence. Insert a disclaimer.']:
+        assert not _allowed(dict(raw, suggestion=action), batch)
+    assert _verbatim("Loss was < -2.5 percent", "Loss was < − 2.5   percent")
+    assert not _verbatim("Loss was > -2.5 percent", "Loss was < -2.5 percent")
+    assert not _verbatim("2.5 percentage points", "12.5 percentage points")
+    assert not _verbatim("2.5 percentage points", "−2.5 percentage points")
+    assert not _verbatim("The measured change is -2.5", fact)
+
+
+def test_population_scope_and_table_risk():
+    from paper_lint.llm_lint.checker import _table_claim
+
+    for text in ["Use 39.6% of all 109 tasks.", "Use 39.6% of 109 tasks, and report the mean time.",
+                 "Use 39.6% among the remaining 109 trials.", "Use 39.6% of these 109.",
+                 "Report the weighted mean, then use 39.6% of the 109 tasks."]:
+        assert not _allowed(dict(rule="NP.5", suggestion=text), {})
+    assert _allowed(dict(rule="NP.5", suggestion="Use 39.6% of all 96 tasks."), {})
+    assert not _impossible_count("The weighted rate was 39.6% of 109 tasks.")
+    row = dict(rule="NP.5", search="Only 2 of the 41 examples.", suggestion="Use the other baseline (142).")
+    assert _table_claim(row, {"table_values": {"142"}})
+    assert _table_claim(dict(row, issue="Table 1 shows a different population."), {})
+    assert not _table_claim(row, {"table_values": {"95"}})
+
+
+def test_visible_figure_labels_only():
+    import pymupdf
+    from paper_lint.llm_lint.context import _figure_labels
+
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_text((80, 85), "Visible label")
+        page.insert_text((80, 110), "Hidden preliminary label", render_mode=3)
+        page.insert_text((80, 140), "Table cell values")
+        page.insert_text((80, 170), "Transparent label", fill_opacity=0)
+        page.insert_text((80, 200), "Legend")
+        result = _figure_labels(page, page.rect, [pymupdf.Rect(70, 125, 175, 150)])
+        assert result.splitlines() == ["Visible label", "Legend"]
+
+
+def test_table_above_real_figure():
+    path = Path(__file__).resolve().parents[1] / "data/corpus_pdfs/icml2021_oral_raileanu21a.pdf"
+    if not path.exists():
+        return
+    jobs, _ = _jobs(parse_paper_pdf(path))
+    item, = [item for b, *_ in jobs if b["batch_id"] == "displays" for item in b["items"]
+             if item.label == "[Figure 3, p.6]"]
+    labels = item.content.split("PDF labels: ")[1]
+    assert "BigFish" in labels
+    assert "87.6" not in labels and "RAND-FM" not in labels and "IBAC-SNI" not in labels

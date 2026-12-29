@@ -30,9 +30,9 @@ RULE_BATCHES = [
         "rules": [
             ("NP.1", "Section and paragraph logical order: flag sections or paragraphs whose order breaks natural Motivation -> Problem -> Method -> Evaluation -> Conclusion progression (e.g., jumping to results/solution before setting up the problem, or scrambled/disconnected paragraph transitions)."),
             ("NP.2", "Contribution-to-evidence alignment: flag Introduction contributions or major claims that lack corresponding experimental evidence, contradict reported numbers/tables, or exaggerate directional trends."),
-            ("NP.3", "Review a single display only after reading ALL its referring paragraphs, caption, cells and PDF labels. Skip if the takeaway is already stated or labeled, or visual content is needed. Do not add prose. Replace generic wording with a distinct comparison supported by the display, or trim repetition. Check competing rows before claiming any extreme. For each NP.3 finding include extra JSON fields \"display\" (exact bracketed display label), \"existing\" (verbatim closest sentence in referring prose), \"difference\" (what changes and why it is not already covered). Start the suggestion with Replace, Trim or Remove. Also provide a field \"support\" quoting the exact caption or cell evidence for a replacement. Axis ticks, legends and labels alone cannot establish a trend. Skip comparisons that would require reading pixels. For replacements quote the entire proposed wording in double quotes. Use only text copied verbatim from support. A caption title cannot establish a trend. Do not repeat existing prose."),
+            ("NP.3", "Read the caption, cells, labels and all referring paragraphs before editing a display. Only trim a redundant sentence or replace a generic statement with a distinct supported comparison. Skip if already explained, if labels alone suffice, or if reading pixels is necessary. Provide extra JSON fields \"display\" (exact bracketed label), \"existing\" (verbatim closest sentence in referring prose), and \"difference\" (reason). For a replacement include \"support\" (exact caption or cell text). The entire suggestion must be either Trim the sentence. or Replace with \"...\" where ... is copied verbatim from support, including signs and units. Put no explanation in the action."),
             ("NP.4", "Natural story arc without forced hype: flag sections that either read as an unmotivated technical dump OR try too hard to manufacture artificial drama instead of letting concrete technical tension drive the narrative."),
-            ("NP.5", "Flag a direction or condition that changes the factual result. For a percentage with a shifted population show both candidate sets and the source quote. Never infer the population by matching numbers. For unweighted counts check that an integer numerator can round to the displayed percentage at that precision. Do not propose an impossible denominator. Distinguish averages and percentage points."),
+            ("NP.5", "Flag a direction or condition that changes the factual result. For a percentage with a shifted population show both candidate sets and the source quote. Never infer the population by matching numbers. For unweighted counts check that an integer numerator can round to the displayed percentage at that precision. Do not propose an impossible denominator. Distinguish averages and percentage points. Extracted tables can merge rows or panels. If a denominator depends on the table, ask the reader to check the population, row and column in the original. Never prescribe a different value or assert a conflict from an uncertain assignment."),
             ("NP.6", "Flag changed names for the same variant or metric, including ordinary words, only with evidence of a shared role. For shifted demonstratives and ambiguous relative clauses quote both plausible referents and show the difference in meaning. Prefer a precise noun in place of an ambiguous one."),
         ],
     },
@@ -135,13 +135,55 @@ def _possible_count(percent, denominator):
 
 
 def _impossible_count(suggestion):
-    # Only a concrete, proposed integer population. Means and weighted rates
-    # do not have to lie on the grid of integer counts.
-    if re.search(r"\b(mean|average|weighted|approximate(?:ly)?|about|roughly|interval)\b", suggestion, re.I):
+    # Scope exceptions to the percentage itself, not a later clause or metric.
+    for match in re.finditer(
+        r"(?<![\d.−–-])(\d{1,3}(?:\.\d{1,12})?)\s*%\s+(?:of|among)\s+"
+        r"(?:(?:all|the|these|those|our|their|remaining|eligible|valid|original|total)\s+)*"
+        r"(\d{1,12}(?:,\d{3})*)\b(?![.,]\d|\s*%)", suggestion, re.I
+    ):
+        if re.search(r"\b(?:mean|average|weighted|approximately|about|roughly|interval)"
+                     r"(?:\s+(?:of|rate|is|was|equals|at|accuracy))*\s*$",
+                     suggestion[:match.start()], re.I):
+            continue
+        if not _possible_count(match[1], match[2].replace(",", "")):
+            return True
+    return False
+
+
+def _literal(text):
+    # Keep units, case, operators, decimal points and signs. Normalize only
+    # typographic whitespace and equivalent mathematical minus glyphs.
+    text = " ".join(text.translate(str.maketrans("−﹣－", "---")).split())
+    return re.sub(r"([+-]) (?=\d)", r"\1", text)
+
+
+def _verbatim(quote, source):
+    q = _literal(quote)
+    if len(q) < 12:
         return False
-    return any(not _possible_count(m[1], m[2].replace(",", "")) for m in re.finditer(
-        r"(?<![\d.−–-])(\d{1,3}(?:\.\d{1,12})?)\s*%\s+(?:of|among)\s+(?:the\s+)?"
-        r"(\d{1,12}(?:,\d{3})*)\b(?![.,]\d|\s*%)", suggestion, re.I))
+    # Prevent cuts through a number, its sign or a unit. A bare number at
+    # the right edge may not discard the unit that follows it.
+    for m in re.finditer(re.escape(q), _literal(source)):
+        before, after = m.string[:m.start()], m.string[m.end():]
+        if before and before[-1].isalnum() and q[0].isalnum():
+            continue
+        if q[0].isdigit() and re.search(r"[.,+%<>=≤≥±-]\s*$", before):
+            continue
+        if after and q[-1].isalnum() and after[0].isalnum():
+            continue
+        if q[-1].isdigit() and re.match(r"(?:[.,]\d|\s*[%‰°/$\w])", after):
+            continue
+        return True
+    return False
+
+
+def _table_claim(raw, batch):
+    """A flattened cell cannot establish which population a value belongs to."""
+    if raw["rule"].strip() != "NP.5":
+        return False
+    text = " ".join(raw.get(k, "") for k in ("search", "issue", "suggestion"))
+    return bool(re.search(r"\b(?:tables?|rows?|columns?|cells?|panels?)\b", text, re.I)
+                or batch.get("table_values", set()).intersection(re.findall(r"\d+(?:\.\d+)?", text)))
 
 
 def _allowed(raw, batch):
@@ -160,30 +202,27 @@ def _allowed(raw, batch):
         return not _impossible_count(suggestion)
     if rid != "NP.3":
         return True
-    if not suggestion.lower().startswith(("replace ", "trim ", "remove ", "delete ")):
+    delete = re.fullmatch(r"(?:Trim|Remove|Delete) (?:the |this )?(?:generic )?"
+                          r"(?:preview|sentence|pointer|announcement|repetition)\.?", suggestion, re.I)
+    replace = re.fullmatch(r'Replace with (?:"([^"“”\n]+)"|“([^"“”\n]+)”)\.?', suggestion, re.I)
+    if not delete and not replace:
         return False
     if not all(isinstance(raw.get(k), str) and raw[k].strip() for k in ("existing", "difference")):
         return False
     for d in batch["items"]:
         if d.label != raw.get("display"):
             continue
-        if not any(_verify_quote_in_text(raw["existing"], _norm_ws(p)) for p in d.prose):
+        if not any(_verbatim(raw["existing"], p) for p in d.prose):
             continue
-        if not any(_verify_quote_in_text(raw["search"], _norm_ws(p)) for p in [d.content, *d.prose]):
+        if not any(_verbatim(raw["search"], p) for p in [d.content, *d.prose]):
             continue
-        if re.search(r"\breplace\b", suggestion, re.I):
+        if replace:
             support = raw.get("support")
             content = d.content.partition("PDF labels:")[0]
-            if not isinstance(support, str) or not _verify_quote_in_text(support, _norm_ws(content)):
+            wording = replace[1] or replace[2]
+            if not isinstance(support, str) or not _verbatim(support, content):
                 continue
-            # A generic caption prefix cannot ground an inferred curve or rank.
-            replacements = re.findall(r'["“]([^"”]+)["”]', suggestion)
-            if len(replacements) != 1 or not _verify_quote_in_text(replacements[0], _norm_ws(support)):
-                continue
-            if any(_verify_quote_in_text(replacements[0], _norm_ws(p)) for p in d.prose):
-                continue
-            numbers = set(re.findall(r"\d+(?:\.\d+)?", suggestion))
-            if numbers.difference(re.findall(r"\d+(?:\.\d+)?", d.label + " " + content)):
+            if not _verbatim(wording, support) or any(_verbatim(wording, p) for p in d.prose):
                 continue
         return True
     return False
@@ -191,6 +230,8 @@ def _allowed(raw, batch):
 
 def _jobs(parsed):
     chunks, coverage, story, scopes, paired, items = prepare(parsed)
+    table_values = {n for t in parsed.tables if t.zone == "main_core"
+                    for n in re.findall(r"\d+(?:\.\d+)?", t.cell_text)}
     jobs = []
     display_rules = []
     for batch in RULE_BATCHES:
@@ -205,7 +246,7 @@ def _jobs(parsed):
                 scope = {key: [_norm_ws(p) for p in rows] for key, rows in scopes.items()}
                 jobs.append((dict(batch, rules=rules, scope=scope), story, 1, 1))
         else:
-            jobs.extend((dict(batch, rules=rules), text, i, len(chunks))
+            jobs.extend((dict(batch, rules=rules, table_values=table_values), text, i, len(chunks))
                         for i, text in enumerate(chunks, 1))
     for i, text in enumerate(paired, 1):
         batch = dict(batch_id="displays", title="Displays and referring paragraphs",
@@ -308,6 +349,10 @@ def _call_batch_chunk(
                     if not _allowed(raw_f, batch):
                         filtered += 1
                         continue
+                    if _table_claim(raw_f, batch):
+                        sev = "WARN"
+                        issue_txt = "The extracted table may not preserve the population associated with this claim."
+                        sugg_txt = "Check the population against the original table panel, row and column before editing."
                     verified.append({
                         **({k: raw_f[k] for k in ("display", "existing", "difference", "support")
                             if k in raw_f} if rid == "NP.3" else {}),

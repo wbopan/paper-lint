@@ -26,6 +26,25 @@ class Display:
                             "Full referring paragraphs:", *self.prose])
 
 
+def _figure_labels(page, region, exclusions):
+    """Select painted text wholly inside the panel, outside tables and captions."""
+    # Text traces expose rendering mode but can concatenate separate columns.
+    # Keep the PDF text layout engine's span boundaries for the label itself.
+    hidden = [pymupdf.Rect(t["bbox"]) for t in page.get_texttrace()
+              if t["type"] == 3 or t.get("opacity", 1) <= 0.05]
+    masks = [*exclusions, *hidden]
+    labels = []
+    for block in page.get_text("dict", clip=region, flags=0)["blocks"]:
+        for line in block.get("lines", []):
+            for span in line["spans"]:
+                box = pymupdf.Rect(span["bbox"])
+                if span.get("alpha", 255) <= 12 or any(box.intersects(r) for r in masks):
+                    continue
+                if span["text"].strip():
+                    labels.append(span["text"].strip())
+    return "\n".join(labels)
+
+
 def displays(paper, body):
     refs = defaultdict(list)
     previous = None
@@ -49,7 +68,9 @@ def displays(paper, body):
     if regions:
         with pymupdf.open(paper.path) as doc:
             for f in regions:
-                text = doc[f.page - 1].get_text("text", clip=pymupdf.Rect(f.bbox))
+                exclusions = [pymupdf.Rect(x.bbox) for x in [*paper.tables, *paper.captions]
+                              if x.page == f.page]
+                text = _figure_labels(doc[f.page - 1], pymupdf.Rect(f.bbox), exclusions)
                 if text.strip():
                     contents["figure", f.caption_num, f.page].append("PDF labels: " + text.strip())
 

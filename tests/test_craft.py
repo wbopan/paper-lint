@@ -19,9 +19,11 @@ def _legend(page, names, colors, circle=None, y=100):
         page.insert_text((69, base), name, fontsize=10)
 
 
-def _render(directory, swap=False, opaque=True, aside=False, shape_swap=False):
+def _render(directory, swap=False, opaque=True, aside=False, shape_swap=False, shared=None):
     pdf = Path(directory) / "sample.pdf"
     red, blue = (1, 0, 0), (0, 0, 1)
+    if shared is not None:
+        red = blue = shared
     with pm.open() as doc:
         page = doc.new_page()
         page.draw_circle((113, 104), 2, color=None, fill=red)
@@ -77,6 +79,17 @@ def test_craft():
         # Reordering keys, a translucent legend, a label clear of its frame,
         # a displaced marker and a two-word continuation need no intervention.
         assert not craft_checks(_render(directory, opaque=False, aside=True))
+
+
+def test_shared_color_shapes():
+    for color in [(0, 0, 0), (0.5, 0.5, 0.5), (0, 0, 1)]:
+        for swap in (True, False):
+            with tempfile.TemporaryDirectory() as directory:
+                paper = _render(directory, shape_swap=swap, shared=color)
+                swaps = [r for r in craft_checks(paper) if r["id"] == "FG.legend_swap"]
+                assert len(swaps) == int(swap)
+                if swap:
+                    assert "marker shapes exchanged" in swaps[0]["where"]
 
 
 if __name__ == "__main__":
