@@ -3148,6 +3148,42 @@ def test_v181_colorbars():
         assert where[key].count("Figure 7 p.9") == 2
 
 
+def test_v181_categorical_scatter():
+    import pymupdf as pm
+    from paper_lint.visual_checks.figures import figure
+    from paper_lint.visual_checks.geometry import text
+
+    # Cover each signal independently. A grid without data has uniform
+    # rows. Points near the edges break that uniformity even over a ramp.
+    for background, points in [("plain", True), ("grid", True), ("grid", False), ("ramp", True)]:
+        with pm.open() as doc:
+            page = doc.new_page()
+            if background == "ramp":
+                for i in range(100):
+                    page.draw_rect((95, 80+i, 170, 81+i), color=None, fill=(i/100, .2, 1-i/100))
+            page.draw_rect((95, 80, 170, 180), width=.6)
+            for k in range(6):
+                y = 80 + 20*k
+                page.draw_line((92, y), (95, y), width=.6)
+                page.insert_text((85, y+2), str(5-k), fontsize=7)
+                if background == "grid" and 0 < k < 5:
+                    page.draw_line((95, y), (170, y), width=.45, color=(.75, .75, .75))
+            for x, label in [(108, "Before"), (157, "After")]:
+                page.insert_text((x-9, 190), label, fontsize=7)
+                if points:
+                    for y in (94, 117, 151):
+                        page.draw_circle((x, y), 1.6, color=None, fill=(.1, .2, .8))
+            values = {}
+
+            def add(name, value, extra=""):
+                values[name] = value
+
+            _, frames = figure(page, pm.Rect(65, 55, 195, 210), page.get_drawings(),
+                               list(text(page)), 9, [], add)
+            assert frames == ["box"]
+            assert values["FG.tall_subplot"] == .75
+
+
 def test_v181_aspect_reference():
     import numpy as np
     from paper_lint.visual_checks import decision, peers
@@ -3172,6 +3208,7 @@ if __name__ == "__main__":
     test_v181_aspect_reference()
     test_v181_tall_subplot()
     test_v181_colorbars()
+    test_v181_categorical_scatter()
     test_v18_staggered_captions()
     test_v18_side_captions()
     test_v18_boundaries()

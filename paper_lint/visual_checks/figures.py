@@ -144,13 +144,14 @@ def double_arrows(paths):
 
 
 def vertical_ramp(pixels):
-    """A color scale varies vertically but has constant color across each row."""
-    if not pixels.size:
+    """Require a filled vertical scale, not a plot with horizontal grid lines."""
+    # The caller already insets the frame. Inspect the entire interior so
+    # points near the ends of a categorical axis are not overlooked.
+    if not pixels.size or not np.all(pixels == pixels[:, :1]):
         return False
-    # Stay clear of borders and inward ticks.
-    margin = pixels.shape[1] // 4
-    core = pixels[:, margin : pixels.shape[1] - margin]
-    return np.any(core[:, 0] != core[0, 0]) and np.all(core == core[:, :1])
+    # Sparse rules leave most rows in the same background color.
+    _, counts = np.unique(pixels[:, 0], axis=0, return_counts=True)
+    return 2 * counts.max() < len(pixels)
 
 
 def figure(page, b, paths, spans, cap_em, images, add):
