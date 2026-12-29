@@ -3110,7 +3110,10 @@ def test_v181_colorbars():
     # Same vertical ramp, with and without a second axis. A narrow heatmap
     # can have identical columns, so color alone cannot disqualify it.
     for side in ("left", "right"):
-        for horizontal in (False, True):
+        for horizontal, inward, point in [
+            (False, False, None), (True, False, None), (False, True, None),
+            (True, True, None), (False, True, (2, 112)), (False, True, (5, 105)),
+        ]:
             with pm.open() as doc:
                 page = doc.new_page()
                 for i in range(100):
@@ -3119,8 +3122,13 @@ def test_v181_colorbars():
                 x, step = (90, -3) if side == "left" else (115, 3)
                 for k in range(5):
                     y = 80 + 25*k
-                    page.draw_line((x, y), (x+step, y), width=.5)
+                    page.draw_line((x, y), (x-step if inward else x+step, y), width=.5)
                     page.insert_text((x-10 if step < 0 else x+5, y+2), str(k), fontsize=7)
+                if point:
+                    # A dot between marks or on a tick row beyond the line must survive.
+                    offset, y = point
+                    page.draw_circle((x+offset if side == "left" else x-offset, y), .6,
+                                     color=None, fill=(0, 0, 0))
                 if horizontal:
                     for k in range(3):
                         x = 90 + 12.5*k
@@ -3134,7 +3142,7 @@ def test_v181_colorbars():
                 _, frames = figure(page, pm.Rect(65, 55, 160, 210), page.get_drawings(),
                                    list(text(page)), 9, [], add)
                 assert frames == ["box"]
-                if horizontal:
+                if horizontal or point:
                     assert values[key] == .25
                 else:
                     assert key not in values

@@ -143,15 +143,54 @@ def double_arrows(paths):
     return len(used) // 2
 
 
-def vertical_ramp(pixels):
+def inward_ticks(paths, frame):
+    """Find repeated short horizontal strokes that start at a vertical spine."""
+    sides = {"left": [], "right": []}
+    for path in paths:
+        if not path.get("color") or not 0 < (path.get("width") or 0) <= 1.35:
+            continue
+        for item in path["items"]:
+            if item[0] != "l":
+                continue
+            p, q = item[1:3]
+            if abs(p.y - q.y) >= 0.08 or not frame.y0 <= p.y <= frame.y1:
+                continue
+            left, right = sorted((p.x, q.x))
+            if not 0.5 <= right - left < min(10, frame.width / 2):
+                continue
+            if abs(left - frame.x0) <= 0.55:
+                side = "left"
+            elif abs(right - frame.x1) <= 0.55:
+                side = "right"
+            else:
+                continue
+            radius = path["width"] / 2
+            cap = radius if any(path.get("lineCap") or ()) else 0
+            sides[side].append(pm.Rect(left - cap, p.y - radius, right + cap, p.y + radius))
+    for marks in sides.values():
+        if len({mark.y0 for mark in marks}) >= 2:
+            yield from marks
+
+
+def vertical_ramp(pixels, paths, frame, origin, zoom):
     """Require a filled vertical scale, not a plot with horizontal grid lines."""
-    # The caller already insets the frame. Inspect the entire interior so
-    # points near the ends of a categorical axis are not overlooked.
-    if not pixels.size or not np.all(pixels == pixels[:, :1]):
+    if not pixels.size:
         return False
+    # Compare the full inset width against the center color of each row.
+    colors = pixels[:, pixels.shape[1] // 2]
     # Sparse rules leave most rows in the same background color.
-    _, counts = np.unique(pixels[:, 0], axis=0, return_counts=True)
-    return 2 * counts.max() < len(pixels)
+    _, counts = np.unique(colors, axis=0, return_counts=True)
+    if 2 * counts.max() >= len(pixels):
+        return False
+    different = np.any(pixels != colors[:, None], axis=2)
+    if different.any():
+        # Ignore only the printed footprints of inward ticks, keeping data
+        # points near the spine and on the same rows as the ticks visible.
+        x, y = origin
+        for mark in inward_ticks(paths, frame):
+            left, top, right, bottom = mark.transform(pm.Matrix(zoom, zoom)).irect
+            different[max(0, top - y) : max(0, bottom - y), max(0, left - x) : max(0, right - x)] = False
+    return not different.any()
 
 
 def figure(page, b, paths, spans, cap_em, images, add):
@@ -176,7 +215,8 @@ def figure(page, b, paths, spans, cap_em, images, add):
             ) >> 8
             ink.append(1 - gray.mean() / 255)
             areas.append(r.get_area())
-        if tuple(r) not in vertical_only or not vertical_ramp(pixels):
+        origin = max(x, pix.x), max(y, pix.y)
+        if tuple(r) not in vertical_only or not vertical_ramp(pixels, paths, r, origin, z):
             ratio = r.width / r.height
             add(
                 "FG.tall_subplot",
