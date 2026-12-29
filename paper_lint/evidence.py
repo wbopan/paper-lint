@@ -27,6 +27,7 @@ ATTRIBUTED = CONNECTIONS | {
     "passive_be_per_1000w", "LEX.pre2023_missing",
 }
 GLOBAL = {
+    "LY.zero_footnotes", "LY.para_height_uniform", "sw.drift",
     "port.cli_syn_hv", "arc.cli_1000_pre_peer_missing", "compare.recovered_notheory_any",
     "choice.Body.literal.mw", "mark.body_possible",
     "reader_cue_sent_pct", "clause_openers", "common_word_gap", "type.italic_peak60",

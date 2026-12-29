@@ -475,6 +475,9 @@ def collect(result, paper, refs, venue, tex=None):
         from .table_layout import measure_tables
 
         checks.extend(visual_checks(paper))
+        from .visual_checks import checks as printed_checks
+
+        checks.extend(printed_checks(paper, result))
         tables = measure_tables(paper)
         if tables:
             checks.append(table_layout_check(tables, refs["table_layout"], result["paper"]["sha256"]))

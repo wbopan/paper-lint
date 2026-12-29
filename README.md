@@ -1,4 +1,4 @@
-# paper-lint 1.6.0
+# paper-lint 1.7.0
 
 > Use these diagnostics to improve readability and presentation. Avoid edits made only to change a number, and tell the user when a warning does not fit the paper.
 
@@ -88,6 +88,14 @@ The parser checks all 8–60 word sentences in main-body paragraphs of at least 
 
 The caption check quotes noun stacks with at least four components, counting hyphenated modifiers separately. JSON also lists noun phrases with a shared head across sections.
 
+## Printed visuals
+
+The figure pillar also checks main-body geometry directly in the compiled PDF. It compares the draft with measurable papers of the same column layout from 2020–22, independently of the writing slice. The pool has 48 two-column and 54 one-column papers before excluding a matching PDF. The report shows the actual sample size for each rule. Missing evidence appears as Visual N/A in coverage and null in raw metrics, outside the scored list.
+
+These are review prompts. They never block strict mode. Most compare against one tail of the distribution. Same-level heading gaps use both tails. All-open frames and missing notes after page one report occurrence rates. The latter applies only to two-column papers. Page-one note blocks are counted separately because they can contain author information.
+
+Panel comparisons use independently detected axes frames, including insets. Tick size, panel lettering and arrowheads require native PDF evidence. Mixed image and vector figures retain their native geometry. Solid-color comparisons use repeated printed pixels and may exclude photographs. Table heading overhang requires aligned body rows. A full-width table on a one-column page is inapplicable.
+
 ## Rebuilding and testing
 
 ```bash
@@ -96,10 +104,11 @@ python scripts/build_ref_stats.py --compare Draft=manuscript.pdf
 python scripts/build_ref_stats.py --rebuild
 nice -n 10 python scripts/build_semantic_stats.py --rebuild
 python scripts/build_patterns.py
+python scripts/build_visual_stats.py
 uv build --wheel --offline
 ```
 
-All three rebuilds need the local PDFs listed in the manifest. The writing rebuild validates all entries before exchanging the staged data directory on Linux or macOS. Running `scripts/build_semantic_stats.py` without `--rebuild` regenerates the distributions from the frozen semantic CSV files. The comparison command is read-only.
+All four rebuilds need the local PDFs listed in the manifest. The writing rebuild validates all entries before exchanging the staged data directory on Linux or macOS. Running `scripts/build_semantic_stats.py` without `--rebuild` regenerates the distributions from the frozen semantic CSV files. The comparison command is read-only.
 
 ## License & Acknowledgements
 

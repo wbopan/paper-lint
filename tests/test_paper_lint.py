@@ -1356,7 +1356,7 @@ def test_v12_parser_and_cli():
         subprocess.check_output(
             cmd + ["--version"], cwd=ROOT, text=True, timeout=30
         ).strip()
-        == "paper-lint 1.6.0"
+        == "paper-lint 1.7.0"
     )
     with tempfile.TemporaryDirectory() as td:
         path = Path(td) / "sample.pdf"
@@ -1751,7 +1751,10 @@ def test_v13_corpus_and_checks():
             assert "7/184" in rows["reader_cue_sent_pct"]["where"]
             assert "74/259" in rows["spacy_noun_subject_verb_pct"]["where"]
             assert "10 explicit + 2 inline" in rows["explicit_example_share"]["where"]
-            assert len(rows.keys() - added - patterns) == 60 and data["summary"]["high"] > 0
+            from paper_lint.visual_checks import RULES
+            assert len(RULES) == 26 and RULES.keys() <= rows.keys()
+            assert all(not rows[k]["blocks_gate"] for k in RULES)
+            assert len(rows.keys() - added - patterns - RULES.keys()) == 60 and data["summary"]["high"] > 0
             assert all(rows[k]["priority"] == "Mid" and not rows[k]["blocks_gate"] for k in added)
             assert_evidence(rows, data, md.read_text())
             layout = rows["TB.layout_density"]
@@ -2422,7 +2425,134 @@ def test_v16_rendered_reports():
         assert "result(s)" in rows["LEX.pre2023_missing"]["where"]
 
 
+def test_v17_geometry():
+    import pymupdf as pm
+    import numpy as np
+    from paper_lint.visual_checks.geometry import (
+        text, vertical_em, rules, footnotes, header_tax, bands, headings,
+    )
+    from paper_lint.visual_checks.figures import palette, drift, double_arrows
+    from paper_lint.visual_checks.axes import native, raster_frames
+
+    assert abs(vertical_em(math.sqrt(102), 10.2) - 10) < 1e-7
+    with pm.open() as doc:
+        page = doc.new_page()
+        col = pm.Rect(70, 70, 290, 770)
+        page.draw_line((70, 735), (254, 735), width=.4)
+        page.insert_text((72, 741), "1", fontsize=6)
+        page.insert_text((78, 746), "A small note with a raised marker.", fontsize=9)
+        paths = page.get_drawings()
+        assert paths[0]["rect"].is_empty
+        lines = list(rules(paths))
+        assert len(lines) == 1 and lines[0][2] - lines[0][0] == 184
+        spans = list(text(page))
+        assert footnotes(col, spans, lines, 11, False) == 1
+        # Reject a fraction bar and a table bottom rule without a raised marker.
+        assert not footnotes(col, spans, [(112, 735, 156, .4)], 11, False)
+        assert not footnotes(col, spans[1:], lines, 11, False)
+        page = doc.new_page()
+        for y in [70, 90, 135]:
+            page.draw_line((70, y), (270, y), width=.9)
+        for y, name, value in [(84, "Name", "Performance"), (105, "A", "25"), (120, "B", "18")]:
+            page.insert_text((72, y), name, fontsize=10)
+            page.insert_text((170, y), value, fontsize=10)
+        rows = bands(list(text(page)), 2)
+        assert .20 < header_tax(rows, 1, 10, 200) < .30
+        assert len(list(rules(page.get_drawings()))) == 3
+        page = doc.new_page()
+        page.insert_text((70, 100), "2.3", fontname="hebo", fontsize=11)
+        page.insert_text((100, 100), "A hanging heading", fontname="hebo", fontsize=11)
+        page.insert_text((100, 114), "continued here", fontname="hebo", fontsize=11)
+        page.insert_text((70, 136), "Body text starts below.", fontsize=11)
+        (number, level, margin, gap), = headings(page, col, list(text(page)), 11)
+        assert (number, level) == ("2.3", 2) and margin > 0 and 10 < gap < 18
+        page = doc.new_page()
+        page.draw_line((90, 120), (190, 120))
+        for x, end in [(90, 95), (190, 185)]:
+            page.draw_polyline([(end, 117), (x, 120), (end, 123)])
+        paths = page.get_drawings()
+        assert double_arrows(paths[:2]) == 0 and double_arrows(paths) == 1
+        page = doc.new_page()
+        page.draw_line((100, 100), (100, 130))
+        page.draw_line((100, 130), (200, 130))
+        for y in [100, 115, 130]:
+            page.draw_line((97, y), (100, y))
+            page.insert_text((89, y + 2), "5", fontsize=6)
+        axes = native(col, page.get_drawings(extended=True), list(text(page)))
+        assert len(axes) == 1 and axes[0][1] == "open" and abs(axes[0][2] - 6) < .01
+        page.draw_rect((100, 100, 200, 130))
+        axes = native(col, page.get_drawings(extended=True), list(text(page)))
+        assert len(axes) == 1 and axes[0][1] == "box"
+    rgb = np.full((150, 250, 3), 255, np.uint8)
+    assert palette(rgb, 4) is None and drift([]) is None
+    rgb[20:121, [20, 220]] = 0
+    rgb[[20, 120], 20:221] = 0
+    frames = []
+    raster_frames(rgb, (0, 0), 2, [pm.Rect(0, 0, 125, 75)], frames)
+    assert not frames
+    rgb[35:110:20, 15:21] = 0
+    rgb[120:126, 40:200:20] = 0
+    raster_frames(rgb, (0, 0), 2, [pm.Rect(0, 0, 125, 75)], frames)
+    assert len(frames) == 1 and frames[0][2] is None
+    rgb[:70] = (180, 30, 40)
+    a = palette(rgb, 4)
+    rgb[:70] = (60, 90, 220)
+    b = palette(rgb, 4)
+    assert drift([a, a]) == 0 and drift([a, b]) > 25
+
+
+def test_v17_visual_reference():
+    from markdown_it import MarkdownIt
+    from paper_lint.visual_checks import RULES, peers, decision
+
+    rows = json.loads((ROOT / "paper_lint/data/ref_visual.json").read_text())
+    assert len(rows) == len({r["digest"] for r in rows}) == 149
+    assert {k for r in rows for k in r["values"]} == RULES.keys()
+    for columns, count in [(1, 54), (2, 48)]:
+        group = [r for r in rows if r["year"] < 2023 and r["columns"] == columns]
+        assert len(group) == count
+        for key in RULES:
+            pool = peers(rows, key, columns, "")
+            assert pool == [r["values"][key] for r in group if key in r["values"]]
+            if pool:
+                target = next(r for r in group if key in r["values"])
+                assert peers(rows, key, columns, target["digest"]) == pool[1:]
+    assert not peers(rows, "TB.tiny_fullwidth", 1, "")
+    for key, values in [("rhythm.space_drift", [9, 91]), ("FG.squashed_subplot", [9]),
+                        ("pxplot.panel_size", [91])]:
+        assert all(decision(key, v, list(range(101)))[0] for v in values)
+        assert not any(decision(key, v, list(range(101)))[0] for v in (10, 90))
+    for path in (ROOT / "reports/v17_preview").glob("*.md"):
+        assert "**" not in MarkdownIt().render(path.read_text()), path
+        if path.stem.endswith("_v17"):
+            result = json.loads(path.with_suffix(".json").read_text())
+            assert_flat(result)
+            new = [x for x in result["checks"] if x["id"] in RULES]
+            assert new and all(not x["blocks_gate"] and "2-column" in x["criterion"] for x in new)
+            assert all(x["evidence_scope"] == "document" or "p." in x["where"]
+                       for x in new if x["status"] != "Good")
+    ambiguous = ROOT / "data/corpus_pdfs/acl_2022_naacl_main_361.pdf"
+    if ambiguous.exists():
+        from paper_lint.visual_checks.measure import measure
+        values, _, _ = measure(parse_paper_pdf(ambiguous))
+        assert "pxplot.panel_size" not in values
+    pdf = ROOT / "data/corpus_pdfs/acl_2022_naacl_main_36.pdf"
+    if pdf.exists():
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "report.json"
+            subprocess.run([sys.executable, "-m", "paper_lint.cli", str(pdf), "--json", str(out),
+                            "--out", str(out.with_suffix(".md"))], cwd=ROOT, timeout=120, check=True)
+            result = json.loads(out.read_text())
+            assert_flat(result)
+            raw = result["raw_metrics"]
+            assert raw["LY.zero_footnotes"] == 0
+            assert {1, 3, 4, 5} <= set(raw["visual_geometry"]["footnotes"]["pages"])
+            assert "**" not in MarkdownIt().render(out.with_suffix(".md").read_text())
+
+
 if __name__ == "__main__":
+    test_v17_geometry()
+    test_v17_visual_reference()
     test_v16_rendered_reports()
     test_v16_discourse()
     test_v16_pdf()
