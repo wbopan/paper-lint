@@ -3100,6 +3100,54 @@ def test_v181_tall_subplot():
         inspect(path, [], True)
 
 
+def test_v181_colorbars():
+    import pymupdf as pm
+    from paper_lint.visual_checks.figures import figure
+    from paper_lint.visual_checks.geometry import text
+    from paper_lint.visual_checks.measure import measure
+
+    key = "FG.tall_subplot"
+    # Same vertical ramp, with and without a second axis. A narrow heatmap
+    # can have identical columns, so color alone cannot disqualify it.
+    for side in ("left", "right"):
+        for horizontal in (False, True):
+            with pm.open() as doc:
+                page = doc.new_page()
+                for i in range(100):
+                    page.draw_rect((90, 80+i, 115, 81+i), color=None, fill=(i/100, .2, 1-i/100))
+                page.draw_rect((90, 80, 115, 180), width=.5)
+                x, step = (90, -3) if side == "left" else (115, 3)
+                for k in range(5):
+                    y = 80 + 25*k
+                    page.draw_line((x, y), (x+step, y), width=.5)
+                    page.insert_text((x-10 if step < 0 else x+5, y+2), str(k), fontsize=7)
+                if horizontal:
+                    for k in range(3):
+                        x = 90 + 12.5*k
+                        page.draw_line((x, 180), (x, 183), width=.5)
+                        page.insert_text((x-2, 191), str(k), fontsize=7)
+                values = {}
+
+                def add(name, value, extra=""):
+                    values[name] = value
+
+                _, frames = figure(page, pm.Rect(65, 55, 160, 210), page.get_drawings(),
+                                   list(text(page)), 9, [], add)
+                assert frames == ["box"]
+                if horizontal:
+                    assert values[key] == .25
+                else:
+                    assert key not in values
+                if side == "left":
+                    assert math.isclose(values["FG.squashed_subplot"], 100/7)
+
+    pdf = ROOT / "data/corpus_pdfs/neurips2023_899bd91e4e.pdf"
+    if pdf.exists():
+        values, where, _ = measure(parse_paper_pdf(pdf), aspect_limit=1)
+        assert values[key] == .25
+        assert where[key].count("Figure 7 p.9") == 2
+
+
 def test_v181_aspect_reference():
     import numpy as np
     from paper_lint.visual_checks import decision, peers
@@ -3123,6 +3171,7 @@ def test_v181_aspect_reference():
 if __name__ == "__main__":
     test_v181_aspect_reference()
     test_v181_tall_subplot()
+    test_v181_colorbars()
     test_v18_staggered_captions()
     test_v18_side_captions()
     test_v18_boundaries()

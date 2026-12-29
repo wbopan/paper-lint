@@ -143,11 +143,23 @@ def double_arrows(paths):
     return len(used) // 2
 
 
+def vertical_ramp(pixels):
+    """A color scale varies vertically but has constant color across each row."""
+    if not pixels.size:
+        return False
+    # Stay clear of borders and inward ticks.
+    margin = pixels.shape[1] // 4
+    core = pixels[:, margin : pixels.shape[1] - margin]
+    return np.any(core[:, 0] != core[0, 0]) and np.all(core == core[:, :1])
+
+
 def figure(page, b, paths, spans, cap_em, images, add):
     z = 4
     pix = page.get_pixmap(matrix=pm.Matrix(z, z), clip=b, alpha=False, annots=False)
     rgb = np.frombuffer(pix.samples_mv, np.uint8).reshape(pix.height, pix.width, 3)
-    frames = [f for f in native(b, paths, spans) if supported(rgb, (pix.x, pix.y), z, f[0])]
+    vertical_only = set()
+    candidates = native(b, paths, spans, vertical_only=vertical_only)
+    frames = [f for f in candidates if supported(rgb, (pix.x, pix.y), z, f[0])]
     if any(r.intersects(b) and r.width > 23 and r.height > 16 for r in images):
         raster_frames(rgb, (pix.x, pix.y), z, images, frames)
     ink = []
@@ -163,12 +175,13 @@ def figure(page, b, paths, spans, cap_em, images, add):
             ) >> 8
             ink.append(1 - gray.mean() / 255)
             areas.append(r.get_area())
-        ratio = r.width / r.height
-        add(
-            "FG.tall_subplot",
-            ratio,
-            f"frame {j} at ({r.x0:.1f}, {r.y0:.1f}) pt, {r.width:.1f} × {r.height:.1f} pt, w/h = {ratio:.3f}",
-        )
+        if tuple(r) not in vertical_only or not vertical_ramp(pixels):
+            ratio = r.width / r.height
+            add(
+                "FG.tall_subplot",
+                ratio,
+                f"frame {j} at ({r.x0:.1f}, {r.y0:.1f}) pt, {r.width:.1f} × {r.height:.1f} pt, w/h = {ratio:.3f}",
+            )
         if tick:
             add("FG.squashed_subplot", r.height / tick, f"frame {j}, {r.height:.2f} pt / {tick:.2f} pt ticks")
     if len(areas) > 1:

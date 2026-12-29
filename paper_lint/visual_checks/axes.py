@@ -62,7 +62,7 @@ def segments(d):
             yield q.ur, q.lr
 
 
-def native(box, paths, spans, *, scales_out=None):
+def native(box, paths, spans, *, scales_out=None, vertical_only=None):
     nums = [
         dict(b=s["bbox"], s=s["em"]) for s in spans if re.fullmatch(r"[+−–-]?\d*\.?\d+%?", s["text"].strip())
     ]
@@ -129,7 +129,12 @@ def native(box, paths, spans, *, scales_out=None):
         ]
         if scales_out is not None:
             scales_out[tuple(entry["b"])] = entry["numbers"]
-        result.append((pm.Rect(entry["b"]), entry["style"], float(np.median(ticks)) if ticks else None))
+        rect = pm.Rect(entry["b"])
+        if vertical_only is not None and rect.width < rect.height:
+            # Keep the full frame list for shared-scale plots and existing measurements.
+            if all(max(stems[k], scales["num"][k]) < 2 for k in "TB"):
+                vertical_only.add(tuple(rect))
+        result.append((rect, entry["style"], float(np.median(ticks)) if ticks else None))
     return result
 
 
