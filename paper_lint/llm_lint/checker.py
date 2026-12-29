@@ -157,24 +157,27 @@ def _literal(text):
     return re.sub(r"([+-]) (?=\d)", r"\1", text)
 
 
+def _numeric_passages(source):
+    """Keep whole cells and sentences, including the unit and trailing comparison."""
+    for cell in re.split(r"\n|[ \t]+\|[ \t]+", source):
+        text = _literal(cell)
+        yield text
+        # A caption label is metadata. Do not treat arbitrary colons (e.g.
+        # ratios) or decimal points as boundaries.
+        text = re.sub(r"^(?:Figure|Fig\.|Table) \d+[a-z]?[:.] +", "", text, flags=re.I)
+        for sentence in re.split(r"(?<=[.!?]) +(?=[A-Z])", text):
+            yield sentence
+
+
 def _verbatim(quote, source):
     q = _literal(quote)
     if len(q) < 12:
         return False
-    # Prevent cuts through a number, its sign or a unit. A bare number at
-    # the right edge may not discard the unit that follows it.
-    for m in re.finditer(re.escape(q), _literal(source)):
-        before, after = m.string[:m.start()], m.string[m.end():]
-        if before and before[-1].isalnum() and q[0].isalnum():
-            continue
-        if q[0].isdigit() and re.search(r"[.,+%<>=≤≥±-]\s*$", before):
-            continue
-        if after and q[-1].isalnum() and after[0].isalnum():
-            continue
-        if q[-1].isdigit() and re.match(r"(?:[.,]\d|\s*[%‰°/$\w])", after):
-            continue
-        return True
-    return False
+    if re.search(r"\d", q):
+        # Matching fragments can silently change 2.5 to 2. or m/s to m.
+        # Apply this at both links, including when support is a full caption.
+        return q == _literal(source) or q in _numeric_passages(source)
+    return bool(re.search(r"(?<!\w)" + re.escape(q) + r"(?!\w)", _literal(source)))
 
 
 def _table_claim(raw, batch):

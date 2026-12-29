@@ -172,3 +172,32 @@ def test_table_above_real_figure():
     labels = item.content.split("PDF labels: ")[1]
     assert "BigFish" in labels
     assert "87.6" not in labels and "RAND-FM" not in labels and "IBAC-SNI" not in labels
+
+
+def test_numeric_quotes_never_split_quantities():
+    from paper_lint.llm_lint.checker import _verbatim
+
+    fact = "The measured change is -2.5 points."
+    following = "Regional comparison for early spring and autumn."
+    caption = f"Figure 1: {fact} {following}"
+    quote = "Figure 1 shows our results."
+    display = Display("[Figure 1, p.2]", caption, [quote])
+    batch = dict(items=[display])
+    base = dict(rule="NP.3", display=display.label, search=quote, existing=quote,
+                difference="Specify the size of the change.")
+    for wording in [fact, "The measured change is -2.", ".5 points. " + following]:
+        for support in [caption, wording]:
+            row = dict(base, support=support, suggestion=f'Replace with "{wording}"')
+            assert _allowed(row, batch) == (wording == fact)
+    for sentence, fragment in [
+        ("The throughput is 30 m/s.", "The throughput is 30 m"),
+        ("The revenue was 1,024 USD.", "The revenue was 1,"),
+        ("The error is 2.1e-5 on average.", "The error is 2."),
+        ("The output was ± 10.5 points for all.", "10.5 points for all."),
+        ("Latency was 5-10 ms.", "Latency was 5"),
+        ("Throughput was 10× higher.", "Throughput was 10"),
+        ("The odds were 3:2 for this trial.", "2 for this trial."),
+    ]:
+        assert not _verbatim(fragment, sentence)
+        assert _verbatim(sentence, "Results | " + sentence + " | Test")
+    assert _verbatim("The best result is 42.", "The best result is 42. All other values are smaller.")
