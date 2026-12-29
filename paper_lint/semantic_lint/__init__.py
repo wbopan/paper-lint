@@ -61,6 +61,7 @@ def run(paper, scope, refs):
     paras = paragraphs(paper)
     prose = Prose(paras, paper)
     metrics, verbs = measure(paras, prose.observe)
+    patterns, arcs = prose.extended(paper)
     examples = verb_evidence(verbs)
     summaries = verb_summary(verbs)
     index = retrieval(paras)
@@ -89,7 +90,7 @@ def run(paper, scope, refs):
     return dict(
         status="OK",
         comparisons=rows,
-        patterns=prose.results(),
+        patterns=patterns, arc_profile=arcs,
         missing=[k for k, v in metrics.items() if v is None],
         caption_hits=caption_hits(paper, nlp),
         retrieval_only=dict(shared_heads=index),

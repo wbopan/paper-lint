@@ -63,7 +63,8 @@ HIGH_FEATURES = {
     "Abstract length", "Numbers in the abstract", "Numerical density", "Clusters of numbers",
     "Concepts per sentence", "Figure and table captions", "Table values repeated in prose",
 }
-HIGH_IDS = {"reader_cue_sent_pct", "spacy_noun_subject_verb_pct", "click.main_leak",
+HIGH_IDS = {"arc.cli_1000_pre_peer_missing", "call.double", "tvec.both_same_rounded_any", "bsig.dup_arxiv",
+            "reader_cue_sent_pct", "spacy_noun_subject_verb_pct", "click.main_leak",
             "FG.contrast", "FG.font_size", "FG.text_overload",
             "spacy_inanim_trans_pct"}
 
@@ -561,6 +562,7 @@ def section_checks(values, evidence, refs):
 
 def framing_checks(paper, table_ref):
     from .framing import framing, spelled_folds
+    from .discourse import results_placement
 
     folds = list(spelled_folds(paper))
     if folds:
@@ -587,7 +589,7 @@ def framing_checks(paper, table_ref):
         IMPROVE if flag else GOOD,
         f"{len(missing)}/6 missing in body prose · {details}",
         "Literal word choices vary by era and topic. Use these frequencies as context.",
-        "2020–2022 document frequencies",
+        "2020–2022 document frequencies · " + results_placement(paper),
         "Review missing result(s) or ≥4 absent body terms. Captions are descriptive.",
     )
     yield check(
@@ -678,26 +680,36 @@ def visual_checks(paper):
 
 
 def pattern_checks(result, paper):
-    from .patterns import DESCRIPTIONS, evaluate, reference, structure, visuals
+    from .patterns import DESCRIPTIONS, NEW, evaluate, reference, structure, visuals
+    from .proofreading import proofread, vectors
+    from .discourse import ARC, arc_comparison
 
     coverage = result["coverage"]
     refs = reference(coverage["slice"], coverage["slice_n"])
-    measurements = result["semantic"]["patterns"] | structure(paper)
+    measurements = result["semantic"]["patterns"] | structure(paper) | proofread(paper)
     if "figure" in result["pillars_enabled"]:
-        measurements.update(visuals(paper))
+        measurements.update(visuals(paper) | vectors(paper.tables))
+    arcs = result["semantic"].pop("arc_profile")
+    digest = result["paper"]["sha256"]
+    early_rows = [r for r in refs if r["year"] < 2023] if coverage["slice"] == "all" else refs
+    peers = [r["arcs"] for r in early_rows if r["sha256"] != digest and r["arcs"]]
+    if arcs and len(peers) >= 2:
+        measurements[ARC], arc_sample = arc_comparison(arcs, peers)
     for key, (value, detail) in measurements.items():
         result["raw_metrics"][key] = value
-        # The default caption comparison uses the historical pool. In the
+        # New features and the caption comparison use the historical pool. In the
         # pooled 2020-23 sample P10 is zero, so no lower tail is observable.
-        early = key == "capvoice.both_reference_rate" and coverage["slice"] == "all"
+        early = coverage["slice"] == "all" and (key in NEW or key == "capvoice.both_reference_rate")
         sample = [r["values"][key] for r in refs if key in r["values"]
                   and (not early or r["year"] < 2023)
                   and r["sha256"] != result["paper"]["sha256"]]
+        if key == ARC:
+            sample = arc_sample
         if not sample:
             continue
         status, criterion = evaluate(key, value, sample)
         if early:
-            criterion += " (2020–22 captions)"
+            criterion += " (2020–22)" if key in NEW else " (2020–22 captions)"
         title, why, advice = DESCRIPTIONS[key]
         row = check(key, title, STATUS[status], f"{value:.6g}", why, detail, criterion)
         row["suggestion"] = advice

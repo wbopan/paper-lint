@@ -1356,7 +1356,7 @@ def test_v12_parser_and_cli():
         subprocess.check_output(
             cmd + ["--version"], cwd=ROOT, text=True, timeout=30
         ).strip()
-        == "paper-lint 1.5.0"
+        == "paper-lint 1.6.0"
     )
     with tempfile.TemporaryDirectory() as td:
         path = Path(td) / "sample.pdf"
@@ -2245,7 +2245,145 @@ def test_v15_reference():
         assert "Table 1 p.6" in link and "**" not in MarkdownIt().render(link)
 
 
+def test_v16_discourse():
+    from types import SimpleNamespace as Item
+    from markdown_it import MarkdownIt
+    from paper_lint.discourse import (
+        arc_comparison, comparison, location, profile, quote, results_placement,
+    )
+    from paper_lint.patterns import Prose, NEW
+    from paper_lint.semantic_lint.model import measure, paragraphs
+
+    from paper_lint.evidence import scope
+    assert len(NEW) == 14
+    assert {k for k in NEW if scope(k) == "point"} == {
+        "call.double", "chapter1.name_para_k", "joint.sub_subject_every", "label.app_local",
+        "eqfull.nocall_multi", "tvec.both_same_rounded_any", "bsig.dup_arxiv",
+    }
+    assert {k for k in NEW if scope(k) == "section_attribution"} == {
+        "cover.eval_absent", "capref.figure_all_initial",
+    }
+    assert profile(["a"]*999) == {}
+    assert profile(["a", "b", "b", "c"], 2) == {"a": 1/3, "b": 1, "c": 1/3}
+    (gap, detail), sample = arc_comparison({"a": 1}, [{"a": 1, "b": 1}, {"a": 1}])
+    assert math.isclose(gap, 100/3) and detail.endswith("b") and sample == [0, 50]
+    assert comparison("Following previous work, we repeat the test.")
+    assert comparison("Similar to their protocol, this test is blind.")
+    assert not comparison("As shown in Figure 1, we do the following steps.")
+    assert not comparison("The cases are as follows:")
+    assert "**" not in MarkdownIt().render(quote("  two full words  "))
+
+    def para(title, *lines):
+        return Item(zone="main_core", text=" ".join(lines), section=title,
+                    page_start=2, page_end=1+len(lines), line_texts=lines,
+                    line_pages=list(range(2, 2+len(lines))))
+
+    opening = para("1 Introduction", "Small classi- fiers have several advantages for testing new examples in our study.")
+    examples = para("2 Experiments", "Figure 1 shows the same result as before, based on earlier work.",
+                    "Every model predicts the next token with high confidence. "
+                    "The model predicts a token from the same input. "
+                    "Smith (Smith, 2022) may report a likely gain in Figure 2. "
+                    "Appendix A provides the data. We cannot verify this.")
+    paper = Item(paragraphs=[opening, examples], sections=[{"zone": "appendix", "title": "A Details"}],
+                 abstract_text="Small classifiers have several advantages for this task.")
+
+    def run():
+        paras = paragraphs(paper)
+        prose = Prose(paras, paper)
+        measure(paras, prose.observe)
+        return prose.extended(paper)[0]
+
+    values = run()
+    assert values["chapter1.name_para_k"] == (6, "Abstract and 1 Introduction p.2 · **Small classifiers have several advantages for**")
+    assert values["port.cli_syn_hv"][0] > 0
+    assert values["cover.eval_absent"][0] == 0
+    assert values["capref.figure_all_initial"][0] == .5
+    assert values["compare.recovered_notheory_any"][0] > 0
+    assert values["mark.body_possible"][0] > 0
+    share, detail = values["choice.Body.literal.mw"]
+    assert share == .5 and "can=1" in detail and "may=1" in detail and "would=0" in detail
+    assert "p.3 **Every model predicts" in values["joint.sub_subject_every"][1]
+    assert values["call.double"] == (1, "p.3 **Smith (Smith, 2022)**")
+    assert "p.3 **Appendix A provides**" in values["label.app_local"][1]
+    assert "3 sentences in 2 Experiments pp.2–3" in values["spacy_noun_subject_verb_pct"][1]
+    assert "evaluation prose: 1, elsewhere: 0" in results_placement(paper)
+    assert location(examples, "before. Every model") == "pp.2–3"
+    assert location(examples, "missing text") == "pp.2–3"
+    paper.sections.clear()
+    assert "label.app_local" not in run()
+    paper.paragraphs = [para("1 Introduction", "Smith (2022) has already shown the accuracy of this test for every model.")]
+    values = run()
+    assert values["port.cli_syn_hv"][0] == values["call.double"][0] == values["joint.sub_subject_every"][0] == 0
+    assert not ({"cover.eval_absent", "label.app_local", "choice.Body.literal.mw",
+                 "compare.recovered_notheory_any", "capref.figure_all_initial"} & values.keys())
+    paper.paragraphs += [para("2 Evaluation", "The results suggest that all scores are stable.")]
+    assert run()["cover.eval_absent"][0] == 1
+
+
+def test_v16_pdf():
+    from types import SimpleNamespace as Item
+    import pymupdf as pm
+    from paper_lint.proofreading import equations, bibliography, vectors
+
+    def table(n, *rows):
+        return Item(zone="main_core", page=n+1, caption_num=n, cell_rows=rows)
+
+    first = ["Name", "1.20", "2.30"]
+    second = ["Other", "1.2", "2.3"]
+    key = "tvec.both_same_rounded_any"
+    assert vectors([table(1, first, second)])[key][0] == 1
+    hit, detail = vectors([table(1, first), table(2, first)])[key]
+    assert hit and "Table 1 p.2" in detail and "Table 2 p.3" in detail and "1.20, 2.30" in detail
+    assert not vectors([table(1, first + ["± 1"], second + ["± 2"])])
+    assert not vectors([table(1, ["A","2","2"], ["B","2","2"])])
+    assert not vectors([table(1, first, ["Other", "1.20%", "2.30"])])[key][0]
+
+    paper = Item(main_core_end_page=1, is_two_col=False)
+    key = "eqfull.nocall_multi"
+    with pm.open() as doc:
+        page = doc.new_page()
+        page.insert_text((450, 100), "a = b (1)")
+        assert equations(paper, doc) == {}
+        page.insert_text((450, 150), "x = y (2)")
+        hit, detail = equations(paper, doc)[key]
+        assert hit and "(1) p.1" in detail and "(2) p.1" in detail
+        appendix = doc.new_page()
+        appendix.insert_text((60, 90), "Appendix A. See Equation (2).")
+        assert equations(paper, doc)[key][0] == 0
+        entries = ["A. Smith. First title. arXiv:2001.01234v2", "B. Liu. Other. arXiv:2001.01234"]
+        for i, text in enumerate(entries):
+            doc[i].insert_text((60, 260), text)
+        count, detail = bibliography(entries, doc)["bsig.dup_arxiv"]
+        assert count == 1 and "2001.01234" in detail and "entry 1 p.1" in detail and "entry 2 p.2" in detail
+        assert bibliography([entries[0]*2], doc)["bsig.dup_arxiv"][0] == 0
+        page = doc.new_page()
+        page.insert_text((70, 120), "1")
+        page.insert_link({"kind": pm.LINK_GOTO, "page": 0, "from": pm.Rect(68,105,81,124), "to": pm.Point(450,100)})
+        with pm.open(stream=doc.tobytes(), filetype="pdf") as saved:
+            assert equations(paper, saved)[key][1].endswith("none")
+
+
+def test_v16_rendered_reports():
+    from markdown_it import MarkdownIt
+    from paper_lint.patterns import NEW
+
+    # Private drafts are never bundled. Audit every locally generated preview.
+    directory = ROOT / "reports/v16_preview"
+    for path in directory.glob("*_v16.md"):
+        html = MarkdownIt().render(path.read_text())
+        assert "**" not in html, path
+        result = json.loads(path.with_suffix(".json").read_text())
+        assert_flat(result)
+        assert all(not x["blocks_gate"] for x in result["checks"] if x["id"] in NEW)
+        rows = {x["id"]: x for x in result["checks"]}
+        assert "Longest pure" in rows["spacy_noun_subject_verb_pct"]["where"]
+        assert "result(s)" in rows["LEX.pre2023_missing"]["where"]
+
+
 if __name__ == "__main__":
+    test_v16_rendered_reports()
+    test_v16_discourse()
+    test_v16_pdf()
     test_v15_measurements()
     test_v15_reference()
     test_measured_bottom_gap()

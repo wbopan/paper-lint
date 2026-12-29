@@ -1,4 +1,4 @@
-# paper-lint 1.5.0
+# paper-lint 1.6.0
 
 > Use these diagnostics to improve readability and presentation. Avoid edits made only to change a number, and tell the user when a warning does not fit the paper.
 
@@ -18,7 +18,7 @@ Use `--tex` and `--bib` to select files explicitly. Use `--only writing,zlab`, `
 
 ## Reading a report
 
-Each JSON check has an `evidence_scope`. The same evidence appears in Markdown and in `where`. Point checks highlight up to five locations. Section attribution reports frequencies or section values. Document distributions show the overall measurement and reference band. Section deviations are measured against the paper's own value. Paragraph numbers restart within each section on each page. For both sentence connection checks, the lowest-cohesion paragraphs use adjacent-sentence TF-IDF similarity. Raw examples in JSON remain available for inspection.
+Each JSON check has an `evidence_scope`. The same evidence appears in Markdown and in `where`. Point checks highlight locations in the extracted text. Section attribution reports frequencies or section values. Document distributions show the overall measurement and reference band. Section deviations are measured against the paper's own value. Paragraph numbers restart within each section on each page. For both sentence connection checks, the lowest-cohesion paragraphs use adjacent-sentence TF-IDF similarity. Raw examples in JSON remain available for inspection.
 
 The summary counts **High Priority** and **Mid Priority** findings, then **Good** checks. The three counts add up to the length of the flat list. High covers confirmed errors, core language and clarity features, key visual readability checks and the transitive verb check for non-person subjects. Mid covers the remaining features. Every result includes the feature name and ID, priority, measurement and location, criterion, status, explanation and suggestion. All reported checks are visible by default. Counts depend on the available measurements and source files. Rules that only emit locations for individual defects add a row when they find one. The compatibility flag `--all` shows the same list.
 
@@ -38,11 +38,17 @@ JSON includes `summary.high`, `summary.mid`, `summary.good`, `checks`, `errors`,
 
 ## Reading the pattern checks
 
-The 16 additional checks are advisory. Their distributions use the selected slice, leaving out the same PDF by digest. The default caption-pronoun check uses the 2020–22 subset because the pooled P10 is zero. Directional checks use the indicated tail only, with equality inside the band. A zero denominator or an unavailable text layer can make a measurement inapplicable. Local events show how many eligible peers exhibit the same pattern. A rare style choice does not establish an error or identify an author.
+The 30 pattern checks are advisory. Their distributions use the selected slice, leaving out the same PDF by digest. The default caption-pronoun check uses the 2020–22 subset because the pooled P10 is zero. Directional checks use the indicated tail only, with equality inside the band. A zero denominator or an unavailable text layer can make a measurement inapplicable. Local events show how many eligible peers exhibit the same pattern. A rare style choice does not establish an error or identify an author.
 
 Reader cues include attention requests, modal observations, statements of visibility, reader directives and pointers to supporting material. Each eligible sentence counts once even when families overlap. The subject check counts preceding common-noun subjects of lexical verbs among preceding active subjects of verbs and auxiliaries. The example check compares explicit examples and reformulations with inline lists. These measurements share the local language pass and use the [published expressions](paper_lint/data/expressions.json).
 
 Other checks cover clause openings, comma followed by *so*, common word coverage over all 1,850-word windows, three parallel contribution openings, italic emphasis and caption pronouns. PDF checks cover figure placement, first-page captions above the abstract in two-column papers, lettered panel headings, ambiguous short version labels, numeric packing and descriptions of emphasis in tables. Native labels and estimated cell boundaries can miss rasterized or split text. The cross-page citation check requires a named destination, fragments on both sides of a page break and at least half a figure or table box under the link. Verify the clickable area in a PDF viewer.
+
+Version 1.6 adds 14 checks. Their default reference consists of 102 papers from 2020–22. Other slices use their own papers. The dependency coverage check averages over all contiguous windows of 1,000 eligible arcs, weighting each type by its prevalence in peer windows. Types distinguish the head and dependent parts of speech, direction and dependency label. Each comparison excludes the target PDF, and each peer score also excludes that peer. The report lists frequent peer types missing throughout the target.
+
+The prose checks cover lexical *have* or *has* with a right object, comparison and continuity cues outside theoretical discussion, sentence-initial figure mentions, shared openings between abstract sentences and introduction paragraphs, subjects with *every*, modal choice, possibility cues and reporting phrases around numbered appendix mentions. Shared openings ignore citations, common lead-ins and leading method names, with line-break repairs supported by the same document. The subject and framing diagnostics also show the longest consecutive run in a paragraph and the placement of *result(s)* in evaluation prose.
+
+Five events prompt manual review. These are adjacent repeated author names, multiple numbered main displays without any detected reference in the PDF, evaluation prose without a detected citation, identical nonconstant numeric rows across tables or labels, and repeated arXiv identifiers across extracted entries. Equation references include named, contextual and link-backed calls, including appendix pages. Table comparison requires complete extracted numeric rows and preserves percent units. The parser can miss broken cells, labels or citations. Reused baselines and names shared by a dataset and an author can be legitimate.
 
 ## Reference sample
 

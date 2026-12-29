@@ -11,6 +11,7 @@ import pymupdf as pm
 
 from .evidence import frequencies, section
 from .framing import normalize
+from .discourse import ARC, Syntax, body, profile
 
 DATA = Path(__file__).parent / "data"
 EXPR = json.loads((DATA / "expressions.json").read_text())
@@ -108,6 +109,7 @@ class Prose:
         self.so = []
         self.sentences = 0
         source = [p for p in paper.paragraphs if p.zone == "main_core"] if paper else None
+        self.syntax = Syntax(source)
         for i, (heading, page, sentences, _) in enumerate(paras):
             for sentence in sentences:
                 clean = URL.sub(" ", normalize(sentence)).lower()
@@ -136,6 +138,8 @@ class Prose:
         self.n += 1
         self.grid.update(re.findall(r"\b(?:that|which) (?:is|are|we)\b", clean))
         counts = self.subjects.setdefault(section(row["sec"], top=True), [0, 0, row["p"]])
+        self.syntax.observe(row, doc, usable, clean)
+        prior, trials = counts[:2]
         for token in doc:
             head = token.head
             if (token.dep_ == "nsubj" and token.i < head.i and head.pos_ in {"AUX", "VERB"}
@@ -144,6 +148,11 @@ class Prose:
                 if head.pos_ == "VERB" and token.pos_ == "NOUN":
                     counts[0] += 1
                     self.pairs[f"{token.lower_} → {head.lower_}"] += 1
+
+        self.syntax.cadence(row, counts[1] > trials and counts[1]-trials == counts[0]-prior)
+
+    def extended(self, paper):
+        return self.results() | body(paper, self.syntax), profile(self.syntax.arcs)
 
     def results(self):
         out = {}
@@ -162,6 +171,10 @@ class Prose:
                 out[key] = ((100 if high else 1) * hits / n,
                             f"{detail} · {breakdown(groups, high)} · "
                             + (frequencies(self.pairs if high else self.forms) or "none"))
+        key = "spacy_noun_subject_verb_pct"
+        if key in out:
+            value, detail = out[key]
+            out[key] = value, detail + " · " + self.syntax.description()
         gap = missing(self.words)
         if gap:
             out["common_word_gap"] = gap
@@ -359,11 +372,72 @@ def visuals(paper):
 
 # One measured tail per editing decision. Local geometry events remain
 # reviewable even in small venue slices with a nonzero P90.
-LOW = {"reader_cue_sent_pct", "explicit_example_share", "clause_openers",
+LOW = {"port.cli_syn_hv", "compare.recovered_notheory_any", "choice.Body.literal.mw", "mark.body_possible",
+       "reader_cue_sent_pct", "explicit_example_share", "clause_openers",
        "type.italic_peak60", "capvoice.both_reference_rate"}
-EVENTS = {"click.main_leak", "panel.native_headed_count", "tbl.all_slash_group_any",
+EVENTS = {"call.double", "bsig.dup_arxiv", "tvec.both_same_rounded_any", "eqfull.nocall_multi",
+          "cover.eval_absent", "click.main_leak", "panel.native_headed_count", "tbl.all_slash_group_any",
           "p1.above_abs", "version.native_local_short_decimal", "formula.all3"}
+NEW = {
+    "port.cli_syn_hv": (
+        "Lexical have or has with a right object per 1,000 words",
+        "The parser estimates possession or properties in eligible body sentences, excluding likely perfect forms.",
+        "Check whether properties and their owners are explicit."),
+    ARC: (
+        "Missing dependency types in 1,000-arc windows (%)",
+        "A narrow range of grammatical relations can reflect repeated sentence structures.",
+        "Read consecutive sentences for repeated structures. The listed types are descriptive."),
+    "compare.recovered_notheory_any": (
+        "Comparison or continuity cues per 100 non-theory sentences",
+        "These phrases can connect a method or result to earlier work.",
+        "Check whether the relationship is clear in the extracted middle sections."),
+    "capref.figure_all_initial": (
+        "Share of figure mentions at sentence start",
+        "Repeated figure-led openings can help readers scan the paper.",
+        "Keep them where they help navigation."),
+    "chapter1.name_para_k": (
+        "Longest shared opening in abstract and introduction (words)",
+        "An introduction paragraph may repeat an abstract sentence after lead-ins and names are removed.",
+        "Check whether the introduction adds detail."),
+    "call.double": (
+        "Repeated author before an author-year citation",
+        "A narrative author name may duplicate a parenthetical citation.",
+        "Check the printed citation and the choice of citation command."),
+    "eqfull.nocall_multi": (
+        "Numbered displays without any supported call",
+        "With at least two main display labels, the scan checks extracted text and links across the PDF.",
+        "Verify the labels and references before removing unused numbers."),
+    "cover.eval_absent": (
+        "No citation detected in evaluation prose",
+        "Citations to data or baselines may be outside the extracted evaluation blocks.",
+        "Check whether the experimental setup gives readers the sources they need."),
+    "tvec.both_same_rounded_any": (
+        "Repeated nonconstant numeric rows",
+        "Extracted PDF rows can be split or truncated. Shared baselines can legitimately recur.",
+        "Compare the printed values and units under both labels."),
+    "bsig.dup_arxiv": (
+        "Repeated arXiv ID across bibliography entries",
+        "Separate extracted entries may point to the same preprint. PDF entry boundaries are estimates.",
+        "Verify the identifiers against the printed references."),
+    "joint.sub_subject_every": (
+        "Every modifying a subject per 1,000 words",
+        "The parser estimates universal claims with every in body prose.",
+        "Verify that each claim holds for the whole stated group."),
+    "choice.Body.literal.mw": (
+        "Share of may and would among surface modals",
+        "The count includes cannot with can and does not infer the sense of a modal.",
+        "Check how conditional claims are distinguished from observations."),
+    "label.app_local": (
+        "Reporting phrases around numbered appendix mentions",
+        "Repeated reporting phrases can interrupt the main argument.",
+        "Keep pointers that help readers find the relevant detail."),
+    "mark.body_possible": (
+        "Possibility cues per 100 body sentences",
+        "Words such as possible and likely can distinguish interpretations from observations.",
+        "Qualify interpretations where the evidence warrants it."),
+}
 DESCRIPTIONS = {
+    **NEW,
     "reader_cue_sent_pct": (
         "Reader cues per 100 sentences",
         "Direct cues can connect a claim to its supporting material.",
@@ -449,7 +523,10 @@ def reference(scope, size):
 
     rows = slices(json.loads((DATA / "ref_patterns.json").read_text()))[scope]
     if (len(rows) != size or len({r["sha256"] for r in rows}) != size
-            or any(not r["values"] or not r["values"].keys() <= DESCRIPTIONS.keys()
+            or any(not isinstance(r.get("arcs"), dict)
+                   or not all(isinstance(k, str) and isinstance(v, (float, int)) and 0 < v <= 1
+                              for k, v in r["arcs"].items())
+                   or not r["values"] or not r["values"].keys() <= DESCRIPTIONS.keys()
                    or not all(np.isfinite(v) for v in r["values"].values()) for r in rows)):
         raise ValueError(f"Invalid pattern baseline for {scope}")
     return rows
