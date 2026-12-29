@@ -108,15 +108,23 @@ def bibliography(entries, doc):
             continue
         places = []
         for i, text in items:
-            snippet = " ".join(text.split()[:18])
-            pages = [str(p.number + 1) for p in doc if p.search_for(snippet)]
-            if not pages:
-                pages = [str(p.number + 1) for p in doc if p.search_for(code)]
+            # PDF columns can interleave the title with an arXiv label.
+            # Quote only a contiguous author/year prefix verified on the page.
+            year = re.search(
+                r"\b(?:19|20)\d\d[a-z]?\b", text[: ARXIV.search(text).start()]
+            )
+            prefix = text[: year.end()] if year else ""
+            pages = [p.number + 1 for p in doc if p.search_for(code)]
+            exact = [n for n in pages if doc[n - 1].search_for(text)]
+            pages = exact or pages
+            verified = [n for n in pages if prefix and doc[n - 1].search_for(prefix)]
+            location = (
+                "p." + "/".join(map(str, verified or pages))
+                if pages
+                else "page unresolved"
+            )
             places.append(
-                f"entry {i} "
-                + ("p." + "/".join(pages) if pages else "page unresolved")
-                + " "
-                + quote(snippet)
+                f"entry {i} {location}" + (" " + quote(prefix) if verified else "")
             )
         duplicates.append(f"arXiv:{code} " + " · ".join(places))
     return (

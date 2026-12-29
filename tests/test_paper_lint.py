@@ -2284,7 +2284,7 @@ def test_v16_discourse():
                     "The model predicts a token from the same input. "
                     "Smith (Smith, 2022) may report a likely gain in Figure 2. "
                     "Appendix A provides the data. We cannot verify this.")
-    paper = Item(paragraphs=[opening, examples], sections=[{"zone": "appendix", "title": "A Details"}],
+    paper = Item(citation_style="author_year", paragraphs=[opening, examples], sections=[{"zone": "appendix", "title": "A Details"}],
                  abstract_text="Small classifiers have several advantages for this task.")
 
     def run():
@@ -2318,6 +2318,26 @@ def test_v16_discourse():
                  "compare.recovered_notheory_any", "capref.figure_all_initial"} & values.keys())
     paper.paragraphs += [para("2 Evaluation", "The results suggest that all scores are stable.")]
     assert run()["cover.eval_absent"][0] == 1
+
+    paper.sections = [{"zone": "main_core", "title": "4 Predictive Analysis"}]
+    paper.paragraphs = [para("4 Predictive Analysis", "Usher (2018) studied this case."),
+                        para("4.4 Results", "Scores are in the interval [0, 1] or the range [1, 2].")]
+    assert run()["cover.eval_absent"] == (1, "4.4 Results: 0 citation matches")
+    paper.paragraphs = [para("4.1 Distribution-free results", "Lemma 1 establishes the next bound.")]
+    assert "cover.eval_absent" not in run()
+    paper.paragraphs = [para("4.1 Theoretical Results", "We prove convergence.")]
+    assert "cover.eval_absent" not in run()
+
+    from paper_lint.discourse import citation_count
+    paper.ref_raw_text = "[AB+21] A. Author and B. Author. 2021."
+    assert citation_count(paper, "See [AB+21] and [CD18].") == 1
+    assert citation_count(paper, "[1, 2] and [0, T]") == 0
+    assert citation_count(paper, "Usher (2018) and Liu et al. (2019)") == 2
+    paper.citation_style = "numbered"
+    paper.ref_numbers = {1, 2, 3, 5}
+    assert citation_count(paper, "See [1, 2] and [1–3, 5].") == 2
+    assert citation_count(paper, "[0, 1] [0, T] [1–5] [6] [5–2] [2, 7]") == 0
+    assert citation_count(paper, "interval [1, 2] and x ∈ [2, 3]") == 0
 
 
 def test_v16_pdf():
@@ -2356,6 +2376,15 @@ def test_v16_pdf():
         count, detail = bibliography(entries, doc)["bsig.dup_arxiv"]
         assert count == 1 and "2001.01234" in detail and "entry 1 p.1" in detail and "entry 2 p.2" in detail
         assert bibliography([entries[0]*2], doc)["bsig.dup_arxiv"][0] == 0
+        originals = ["K. Clark. 2019a. What does bert look at? arXiv:1906.04341",
+                     "K. Clark. 2019b. What does bert look at? arXiv:1906.04341"]
+        for i, text in enumerate(originals):
+            doc[i].insert_text((60, 300), text)
+        scrambled = [text.replace("bert look", "bert arXiv look") for text in originals]
+        count, detail = bibliography(scrambled, doc)["bsig.dup_arxiv"]
+        assert count == 1 and "1906.04341" in detail and "bert" not in detail
+        assert "entry 1 p.1 **K. Clark. 2019a**" in detail
+        assert "entry 2 p.2 **K. Clark. 2019b**" in detail
         page = doc.new_page()
         page.insert_text((70, 120), "1")
         page.insert_link({"kind": pm.LINK_GOTO, "page": 0, "from": pm.Rect(68,105,81,124), "to": pm.Point(450,100)})

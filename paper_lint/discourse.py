@@ -57,6 +57,19 @@ YEAR = r"(?:19|20)\d\d[a-z]?"
 CITE = re.compile(
     rf"\[(?:[\d,; –—-]+|[A-Z][A-Za-z+]+\d\d[a-z]?)\]|\b{AUTHOR}(?:,? +| *\( *){YEAR}\b"
 )
+AUTHOR_YEAR = re.compile(rf"\b{AUTHOR}(?:,? +| *\( *){YEAR}\b")
+CITATION_KEY = re.compile(r"\[([A-Z][A-Za-z+]*\d\d[a-z]?)\]")
+NUMBER_GROUP = re.compile(r"\[([1-9]\d{0,2}(?:\s*[,;–—-]\s*[1-9]\d{0,2})*)\]")
+INTERVAL = re.compile(
+    r"(?:\b(?:interval|range|domain)(?:\s+of)?|[∈=])\s*$", re.IGNORECASE
+)
+RESULT_HEADING = re.compile(
+    r"\b(?:results?|findings|case studies|case study|downstream)\b", re.IGNORECASE
+)
+FORMAL = re.compile(r"^(?:lemma|theorem|proposition|corollary|proof)\b", re.IGNORECASE)
+EMPIRICAL = re.compile(
+    r"\b(?:experiment\w*|empirical|evaluation|ablation\w*)\b", re.IGNORECASE
+)
 DOUBLE = re.compile(rf"\b({AUTHOR})\s+\(\1,?\s+{YEAR}(?:;[^()]*)?\)")
 FIGURE = re.compile(r"\bFig(?:ure)?s?\.?\s*[A-Z]?\d+[a-z]?\b", re.IGNORECASE)
 APP = re.compile(r"(?i:\bappendix\s+|\bapp\.\s*)(?:[A-Z]|\d+)(?:\.\d+)*\b")
@@ -365,13 +378,67 @@ def grouped(paper):
         yield i, p, title, group
 
 
+def citation_count(paper, text):
+    """Count citation groups, validating numeric labels against the bibliography."""
+    # The PDF parser groups alphanumeric labels with author-year papers.
+    # Check the printed keys, even when several entries share a PDF block.
+    count = 0
+    if CITATION_KEY.search(text):
+        labels = set(CITATION_KEY.findall(paper.ref_raw_text))
+        count = sum(key in labels for key in CITATION_KEY.findall(text))
+    if paper.citation_style != "numbered":
+        return count + len(AUTHOR_YEAR.findall(text))
+    valid = paper.ref_numbers
+    for match in NUMBER_GROUP.finditer(text):
+        if INTERVAL.search(text[: match.start()]):
+            continue
+        for part in re.split("[,;]", match[1]):
+            ends = [int(x) for x in re.split("[–—-]", part)]
+            if (
+                len(ends) > 2
+                or ends[0] > ends[-1]
+                or not all(x in valid for x in range(ends[0], ends[-1] + 1))
+            ):
+                break
+        else:
+            count += 1
+    return count
+
+
+def evaluation_sections(paper):
+    """Return only the headings whose prose is actually counted.
+
+    A generic Results heading can introduce proofs. Exclude those sections
+    unless the heading or its parent explicitly identifies an empirical study.
+    """
+    formal = {
+        p.section
+        for p in paper.paragraphs
+        if p.zone == "main_core" and FORMAL.match(normalize(p.text))
+    }
+    titles = set()
+    for _, p, parent, group in grouped(paper):
+        if group != "Experiments":
+            continue
+        headings = parent + " " + p.section
+        if not EMPIRICAL.search(headings) and (
+            not RESULT_HEADING.search(headings)
+            or BLACK.search(headings)
+            or p.section in formal
+        ):
+            continue
+        titles.add(p.section)
+    return titles
+
+
 def results_placement(paper):
     total = inside = 0
     seen = False
-    for _, p, _, group in grouped(paper):
+    titles = evaluation_sections(paper)
+    for _, p, _, _ in grouped(paper):
         count = len(re.findall(r"\bresults?\b", normalize(p.text), re.IGNORECASE))
         total += count
-        if group == "Experiments":
+        if p.section in titles:
             seen = True
             inside += count
     return (
@@ -387,6 +454,7 @@ def body(paper, syntax):
 
     intro, apps, doubles, other = [], [], [], []
     modals, evaluation = Counter(), Counter()
+    titles = evaluation_sections(paper)
     mentions, starts = Counter(), Counter()
     sentences = possible = eligible = comparisons = total = 0
     figures = initial = labels = 0
@@ -394,8 +462,8 @@ def body(paper, syntax):
         if group == "Introduction":
             intro.append(p)
         text = normalize(p.text)
-        if group == "Experiments" and words(text):
-            evaluation[title] += len(CITE.findall(text))
+        if p.section in titles and words(text):
+            evaluation[p.section] += citation_count(paper, text)
         for m in DOUBLE.finditer(text):
             doubles.append(f"{location(p, m[0])} {quote(m[0])}")
         for raw in split_sentences(p.text):
