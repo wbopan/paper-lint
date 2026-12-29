@@ -189,6 +189,12 @@ def test_numeric_quotes_never_split_quantities():
         for support in [caption, wording]:
             row = dict(base, support=support, suggestion=f'Replace with "{wording}"')
             assert _allowed(row, batch) == (wording == fact)
+    wrapped = fact.replace(" points.", "\npoints.")
+    assert _allowed(dict(base, support=wrapped, suggestion=f'Replace with "{fact}"'), batch)
+    assert not _allowed(dict(base, support=wrapped, suggestion='Replace with "The measured change is -2.5"'), batch)
+    split_sign = caption.replace("-2.5", "-\n2.5")
+    assert not _allowed(dict(base, support=split_sign,
+                             suggestion=f'Replace with "2.5 points. {following}"'), batch)
     for sentence, fragment in [
         ("The throughput is 30 m/s.", "The throughput is 30 m"),
         ("The revenue was 1,024 USD.", "The revenue was 1,"),

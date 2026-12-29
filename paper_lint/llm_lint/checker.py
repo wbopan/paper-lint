@@ -225,7 +225,10 @@ def _allowed(raw, batch):
             wording = replace[1] or replace[2]
             if not isinstance(support, str) or not _verbatim(support, content):
                 continue
-            if not _verbatim(wording, support) or any(_verbatim(wording, p) for p in d.prose):
+            # A model-supplied line break cannot establish a source cell boundary.
+            if not _verbatim(wording, support) or not _verbatim(wording, content):
+                continue
+            if any(_verbatim(wording, p) for p in d.prose):
                 continue
         return True
     return False
