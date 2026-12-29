@@ -2878,12 +2878,115 @@ def test_v18_boundaries():
             values, where, _ = measure(paper)
             assert where["cap.figure_height"] == f"Figure {num} p.{page}", name
             assert abs(values["cap.figure_height"] - ratio) < .025, name
+            if name.endswith("d3bbc74d"):
+                # Sections 3.1 and 3.3 end in math symbols. Only the
+                # italic mention within prose on p.4 is inline emphasis.
+                assert where["inline.weight"] == "p.4 · Geometry-aware PIFu-Body"
+                assert abs(values["inline.weight"] - .28779) < .001
     pdf = ROOT / "data/corpus_pdfs/neurips2021_spotlight_bc401943.pdf"
     if pdf.exists():
         assert "inline.weight" not in measure(parse_paper_pdf(pdf))[0]
 
 
+def test_v18_side_captions():
+    import pymupdf as pm
+    from types import SimpleNamespace
+    from paper_lint.visual_checks.geometry import columns, text
+    from paper_lint.visual_checks.printed import caption_rows, figure_box, measure, side_graphic
+
+    slot = pm.Rect(50, 30, 450, 700)
+    image = pm.Rect(55, 125, 260, 315)
+    cap = pm.Rect(280, 150, 450, 295)
+    assert figure_box(image, cap, [slot], False)[0] == image
+    assert side_graphic(cap, slot, [slot, image], 10).contains(image)
+    assert side_graphic(cap, slot, [slot], 10) is None
+    assert side_graphic(cap, slot, [pm.Rect(55, 120, 260, 145)], 10) is None
+    # Conflicting anchors on both sides cannot identify the correct graphic.
+    assert side_graphic(pm.Rect(190, 160, 300, 210), slot,
+                        [pm.Rect(55, 100, 155, 220), pm.Rect(310, 120, 400, 225)], 10).is_empty
+    para = dict(bbox=(50, 100, 269, 110), text="A paragraph beside the plot.", y=108, em=10, direction=(1, 0))
+    region, _ = figure_box(pm.Rect(264, 60, 465, 149), cap, [slot], False, spans=[para])
+    assert 269 < region.x0 < 280
+
+    with pm.open() as doc:
+        pg = doc.new_page()
+        for y in (230, 242, 254):
+            pg.insert_text((50, y), "Left caption occupies its own space.", fontsize=10)
+            pg.insert_text((265, y), "Right caption occupies its own space.", fontsize=10)
+        left = pm.Rect(50, 219, 230, 258)
+        other = SimpleNamespace(bbox=(265, 219, 450, 258))
+        box, sub = figure_box(pm.Rect(35, 75, 246, 218), left, [slot], False, [other])
+        assert box.x1 < 265 and sub.x1 < 265 and slot.x1 == 450
+        rows = caption_rows(list(text(pg, directions=True)), left, 10, [other], sub)
+        assert len(rows) == 3 and all(row[0]["text"].startswith("Left") for row in rows)
+
+    for name, loc, low, high in [
+        ("neurips2020_oral_21d6d820", "Figure 5 p.7", .82, .84),
+        ("neurips2023_aae17e871b", "Figure 7 p.9", .83, .85),
+        ("icml2021_oral_zanette21a", "Figure 2 p.8", .63, .74),
+    ]:
+        pdf = ROOT / f"data/corpus_pdfs/{name}.pdf"
+        if pdf.exists():
+            values, where, _ = measure(parse_paper_pdf(pdf, max_pages=20))
+            assert where["cap.figure_height"] == loc
+            assert low < values["cap.figure_height"] < high, name
+
+    # A wide vector frame can overhang both edges of a one-column text block.
+    outer = pm.Rect(25, 41, 587, 201)
+    full_cap = pm.Rect(108, 202, 505, 247)
+    region, _ = figure_box(outer, full_cap, [pm.Rect(108.01, 72, 504.03, 722)], False)
+    assert region == outer
+    for name in ["neurips2022_spotlight_d944a637", "iclr2022_oral_398027a7", "neurips2023_d8021e3694"]:
+        pdf = ROOT / f"data/corpus_pdfs/{name}.pdf"
+        if pdf.exists():
+            values, where, _ = measure(parse_paper_pdf(pdf, max_pages=20))
+            if name.endswith("d944a637"):
+                assert abs(values["rail.foreign"] - 5.83333) < .001
+                assert "Figure 4 p.10" in where["rail.foreign"]
+            else:
+                assert "rail.foreign" not in values
+
+    pdf = ROOT / "data/corpus_pdfs/acl_2022_naacl_main_57.pdf"
+    if pdf.exists():
+        paper = parse_paper_pdf(pdf, max_pages=20)
+        with pm.open(pdf) as doc:
+            spans = list(text(doc[6], directions=True))
+            cap = pm.Rect(next(c.bbox for c in paper.captions if c.page == 7 and c.num == "2"))
+            rows = caption_rows(spans, cap, paper.body_size, [], columns(paper, doc)[0])
+            assert len(rows) == 5
+            assert "NEUROLOGIC" in "".join(s["text"] for s in rows[3])
+            assert "beam search" in "".join(s["text"] for s in rows[4])
+
+    # The page 4 image with a side caption occupies nearly 190 pt.
+    # Its caption ratio is below the document maximum on page 9.
+    pdf = ROOT / "data/corpus_pdfs/neurips2023_aae17e871b.pdf"
+    if pdf.exists():
+        paper = parse_paper_pdf(pdf, max_pages=20)
+        with pm.open(pdf) as doc:
+            pg = doc[3]
+            cap = pm.Rect(next(c.bbox for c in paper.captions if c.page == 4 and c.num == "3"))
+            clips = [d["scissor"] for d in pg.get_drawings(extended=True) if d["type"] == "clip"]
+            recovered = side_graphic(cap, columns(paper, doc)[0], clips, paper.body_size)
+            assert recovered.x1 < cap.x0 and recovered.y0 <= 72 and recovered.y1 >= 263
+
+    pdf = ROOT / "data/corpus_pdfs/neurips2023_d8021e3694.pdf"
+    if pdf.exists():
+        paper = parse_paper_pdf(pdf, max_pages=20)
+        with pm.open(pdf) as doc:
+            for page, num, count in [(4, "1", 6), (4, "2", 7), (5, "3", 5), (5, "4", 5)]:
+                caps = [c for c in paper.captions if c.page == page]
+                cap = pm.Rect(next(c.bbox for c in caps if c.num == num))
+                others = [c for c in caps if c.num != num]
+                b = next(o.bbox for o in paper.figure_regions if o.page == page and o.caption_num == num)
+                spans = list(text(doc[page-1], directions=True))
+                _, sub = figure_box(b, cap, columns(paper, doc), False, others, spans, paper.body_size)
+                rows = caption_rows(spans, cap, paper.body_size, others, sub)
+                assert len(rows) == count, (num, len(rows))
+                assert all(sub.x0 <= s["bbox"][0] and s["bbox"][2] <= sub.x1+2 for row in rows for s in row)
+
+
 if __name__ == "__main__":
+    test_v18_side_captions()
     test_v18_boundaries()
     test_v18_density_and_calibration()
     test_v18_printed()

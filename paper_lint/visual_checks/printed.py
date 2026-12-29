@@ -212,7 +212,8 @@ def emphasis(ss, col, em, body, links0):
         norm = re.sub(r"\W", "", line)
         if len(norm) < 6 or "@" in line:
             continue
-        if all(is_bold_span(s) for s in row) and re.match(r"^\d", line):
+        # A trailing math symbol does not turn a numbered heading into prose.
+        if re.match(r"^\d", line) and all(is_bold_span(s) or _MATH_FONT.search(s["font"]) for s in row):
             continue
         last = 0
         end = 0.0
@@ -289,7 +290,13 @@ def caption_rows(ss, cap, em, others, slot=None):
                 math_gap = any(_MATH_FONT.search(s["font"]) and prev.y0 < s["y"] < box.y1 for s in pool)
                 if not math_gap or dy > 2.05 * size or prev.width < 0.9 * cap.width:
                     break
-            if abs(median(s["em"] for s in row) - size) > 0.085 * size:
+            # Small caps split a word into many alternating sizes. A normal
+            # prose span inside the seed confirms that this is still its line.
+            anchored = any(
+                inside(s, cap) and abs(s["em"] - size) <= 0.085 * size and re.search("[A-Za-z]{2}", s["text"])
+                for s in row
+            )
+            if not anchored and abs(median(s["em"] for s in row) - size) > 0.085 * size:
                 break
             if abs(box.x0 - cap.x0) > 1.22 * em or prev.width < 0.61 * cap.width:
                 break
@@ -336,17 +343,101 @@ def caption_rows(ss, cap, em, others, slot=None):
     return rows
 
 
-def figure_box(b, cap, cols, full):
-    """Recover the physical slot if a centered caption cut a wide figure in half."""
+def beside(box, cap):
+    return (box.x1 <= cap.x0 or cap.x1 <= box.x0) and box.y0 < cap.y1 and box.y1 > cap.y0
+
+
+def figure_box(b, cap, cols, full, others=(), spans=(), em=10, peers=()):
+    """Limit the caption and the graphic to their own horizontal space."""
     b = pm.Rect(b)
-    if len(cols) == 1 or full:
-        b.x0, b.x1 = cols[0].x0 - 4, cols[-1].x1 + 4
-        slot = cols[0] | cols[-1]
-    else:
-        slot = cols[int(cx(cap) > cx(cols[0] | cols[-1]))]
+    outer = cols[0] | cols[-1]
+    slot = pm.Rect(outer)
+    if len(cols) == 2 and not full:
+        slot = pm.Rect(cols[int(cx(cap) > cx(slot))])
+    # Separate floats in a single text column can share a caption baseline.
+    for other in others:
+        r = pm.Rect(other.bbox)
+        if beside(r, cap):
+            if r.x0 >= cap.x1:
+                slot.x1 = min(slot.x1, (cap.x1 + r.x0) / 2)
+            else:
+                slot.x0 = max(slot.x0, (r.x1 + cap.x0) / 2)
+    # A parser-confirmed side figure already has an independent region.
+    if beside(b, cap):
+        if slot.x0 <= cx(b) <= slot.x1:
+            return b, slot
+        # A neighboring plot's tick stack can be mistaken for this
+        # figure. Recover the paired top only for aligned captions.
+        tops = [
+            o.bbox[1]
+            for c in others
+            for o in peers
+            if c.kind == "figure"
+            and c.num == o.caption_num
+            and abs(c.bbox[1] - cap.y0) < em
+            and o.bbox[3] <= cap.y0
+            and o.bbox[1] < cap.y0 - em
+        ]
+        if len(tops) != 1:
+            return pm.Rect(), slot
+        b = pm.Rect(slot.x0, tops[0], slot.x1, cap.y0 - 1)
+    if len(cols) == 1:
+        # Preserve wrapfigures with a paragraph beside the graphic. A short
+        # caption alone is insufficient to infer a narrow float.
+        for t in spans:
+            x, _, u, _ = t["bbox"]
+            if (
+                not b.y0 < t["y"] < cap.y1
+                or len(t["text"].split()) < 5
+                or t["direction"][0] < 0.98
+                or t["em"] < 0.8 * em
+            ):
+                continue
+            if u <= cap.x0 and x <= slot.x0 + 5 and u > b.x0 - 16:
+                slot.x0 = max(slot.x0, (u + cap.x0) / 2)
+            elif x >= cap.x1 and u >= slot.x1 - 5 and x < b.x1 + 16:
+                slot.x1 = min(slot.x1, (x + cap.x1) / 2)
+    if len(cols) == 2 and not full:
         b.x0 = max(b.x0, slot.x0 - 4)
         b.x1 = min(b.x1, slot.x1 + 4)
+    else:
+        # Keep the original outer margins for plots extending beyond
+        # the text frame. Only trim an edge shared with another float or prose.
+        b.x0 = min(b.x0, slot.x0 - 4) if slot.x0 == outer.x0 else slot.x0
+        b.x1 = max(b.x1, slot.x1 + 4) if slot.x1 == outer.x1 else slot.x1
     return b, slot
+
+
+def side_graphic(cap, slot, graphics, em):
+    """Look for a drawing beside, rather than above, a multiline caption."""
+    if cap.height < 2 * em:
+        return
+    # A clip or a painted object must span the middle of the caption and
+    # lie entirely on one side. Ignore unbounded source images and page fills.
+    matches = [
+        r
+        for r in graphics
+        if r is not None
+        and r.width >= 3 * em
+        and r.height >= max(3 * em, 0.5 * cap.height)
+        and slot.x0 - em <= r.x0
+        and r.x1 <= slot.x1 + em
+        and r.y0 < cy(cap) < r.y1
+        and beside(r, cap)
+    ]
+    if not matches:
+        return
+    region = envelope(matches)
+    if not beside(region, cap):
+        return pm.Rect()
+    # Include tick labels immediately outside a vector frame.
+    extent = region + (-1.5 * em, -1.5 * em, 1.5 * em, 1.5 * em)
+    if region.x1 <= cap.x0:
+        extent.x1 = min(extent.x1, cap.x0 - 1)
+    else:
+        extent.x0 = max(extent.x0, cap.x1 + 1)
+    extent.y1 = min(extent.y1, max(region.y1, cap.y1))
+    return extent
 
 
 def ink_height(rgb, pix, cols, ss, box, em):
@@ -400,6 +491,9 @@ def measure(p):
             items = []
             paths = list(painted(page.get_drawings(extended=True))) if page_ids[i] else []
             lines = list(rules(paths))
+            graphics = [d.get("scissor") if d["type"] == "clip" else d.get("rect") for d in paths]
+            if page_ids[i]:
+                graphics.extend(pm.Rect(im["bbox"]) for im in page.get_image_info())
             here = [c for c in caps if c.page == i]
             if {(c.num, c.kind) for c in here} != {(o.caption_num, k) for o, k in page_ids[i]}:
                 missing.add(i)
@@ -430,19 +524,25 @@ def measure(p):
                 for other in here:
                     if other not in choices and b.intersects(other.bbox) and other.bbox[3] < cy(b):
                         b.y0 = max(b.y0, other.bbox[3])
-                b, slot = figure_box(b, cap, cols, full)
-                b &= page.rect
-                spans = [s for s in ss if inside(s, b)]
-                if b.is_empty:
-                    continue
-                rows = caption_rows(ss, cap, em, [c for c in here if c not in choices], slot)
+                others = [c for c in here if c not in choices]
+                b, slot = figure_box(
+                    b, cap, cols, full, others, ss, em, [v for v, k in page_ids[i] if k == "figure"]
+                )
+                rows = caption_rows(ss, cap, em, others, slot)
                 if rows:
                     length = sum(envelope(s["bbox"] for s in row).width for row in rows)
                     reach.append((length / width, loc, obj.caption_num))
                     cap = envelope(s["bbox"] for row in rows for s in row)
-                    b.y1 = min(b.y1, cap.y0 - 1)
-                    if b.is_empty:
-                        continue
+                    if not beside(b, cap):
+                        side = side_graphic(cap, slot, graphics, em)
+                        if side is not None:
+                            b = side
+                        else:
+                            b.y1 = min(b.y1, cap.y0 - 1)
+                b &= page.rect
+                if b.is_empty:
+                    continue
+                spans = [s for s in ss if inside(s, b)]
                 items[-1] = (b | cap, kind)
                 pix = page.get_pixmap(matrix=pm.Matrix(4, 4), clip=b, annots=False)
                 rgb = np.frombuffer(pix.samples_mv, np.uint8).reshape(pix.height, pix.width, 3)
