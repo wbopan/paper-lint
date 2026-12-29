@@ -35,6 +35,16 @@ def sanitize_for_json(obj: Any) -> Any:
     return obj
 
 
+def _markdown_location(value: str) -> str:
+    # PDF labels may include padding. CommonMark requires non-space delimiters.
+    # Preserve the original location, including its whitespace, in JSON.
+    def strong(match):
+        label = match[1].strip()
+        return f"**{label}**" if label else ""
+
+    return re.sub(r"\*\*([^*\n]+)\*\*", strong, value)
+
+
 def render_markdown_report(result, show_all=False):
     coverage, counts = result["coverage"], result["summary"]
     lines = [
@@ -55,7 +65,7 @@ def render_markdown_report(result, show_all=False):
         sep = "  \n  " if row["id"] == "TB.layout_density" else " · "
         lines += [
             f"- **{row['title']}** (`{row['id']}`) · {row['priority']} · **{row['status']}**  ",
-            "  Result: " + row["value_and_range"] + sep + row["where"].replace("\n", sep) + "  ",
+            "  Result: " + row["value_and_range"] + sep + _markdown_location(row["where"]).replace("\n", sep) + "  ",
             "  Criterion: " + row["criterion"] + "  ",
             "  Why & Suggestion: " + row["why"] + " " + row["suggestion"],
             "",

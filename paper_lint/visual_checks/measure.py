@@ -1,6 +1,5 @@
 """Aggregate printed geometry by paper, retaining physical evidence."""
 
-import re
 from collections import Counter, defaultdict
 from itertools import combinations, pairwise
 from statistics import median
@@ -13,11 +12,13 @@ from ..layout import first_mentions
 from .axes import cx, cy
 from .figures import drift, figure
 from .geometry import (
+    abstract_spans,
     bands,
     columns,
     footnotes,
     headings,
     inside,
+    painted,
     pixel_rules,
     rules,
     table,
@@ -70,7 +71,7 @@ def measure(p):
             em = p.body_size
             figs = [f for f in p.figure_regions if f.page == i and f.zone == "main_core"]
             tabs = [t for t in p.tables if t.page == i and t.zone == "main_core"]
-            paths = page.get_drawings(extended=bool(figs))
+            paths = list(painted(page.get_drawings(extended=bool(figs))))
             lines = list(rules(paths))
             images = [pm.Rect(a["bbox"]) for a in page.get_image_info()] if figs else []
             masks = []
@@ -138,23 +139,7 @@ def measure(p):
                     stacks.append(s + " + " + t)
                     break
             if p.abstract_text and i == 1:
-                norm = lambda v: re.sub(r"\s+", "", v).lower()
-                abstract = norm(p.abstract_text)
-                label = next((s for s in ss if norm(s["text"]) == "abstract"), None)
-                content = []
-                if label:
-                    for s in ss:
-                        if s["y"] <= label["y"] or not 0.7 * em < s["em"] < 1.04 * em:
-                            continue
-                        if (
-                            p.is_two_col
-                            and abs(cx(label["bbox"]) - page.rect.width / 2) > 30
-                            and (cx(s["bbox"]) < page.rect.width / 2)
-                            != (cx(label["bbox"]) < page.rect.width / 2)
-                        ):
-                            continue
-                        if len(norm(s["text"])) >= 4 and norm(s["text"]) in abstract:
-                            content.append(s)
+                content = list(abstract_spans(p, ss, cols))
                 if content:
                     samples["LY.abstract_bold"].append(
                         (
@@ -229,7 +214,8 @@ def measure(p):
         samples["FG.open_l_axes"].append(
             (
                 int(len(frames) >= 3 and set(frames) == {"open"}),
-                ", ".join(f"{name} ({group.count('open')}/{len(group)} open)" for name, group in styles),
+                ", ".join(f"{name} ({group.count('open')}/{len(group)} open)" for name, group in styles)
+                + " · requires at least 3 frames, all open",
             )
         )
     values = {}

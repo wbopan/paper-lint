@@ -18,20 +18,42 @@ def vertical_em(size, trace):
 
 def text(page):
     # Microtype stretches only the horizontal axis. Match PDF glyph origins before undoing it.
-    traces = {
-        (round(x, 1), round(y, 1)): run["size"]
-        for run in page.get_texttrace()
-        if run["dir"][0] > 0.99
-        for _, _, (x, y), _ in run["chars"]
-    }
+    traces = {}
+    hidden = set()
+    for run in page.get_texttrace():
+        visible = run["type"] != 3 and run.get("opacity") != 0
+        for _, _, (x, y), _ in run["chars"]:
+            key = round(x, 1), round(y, 1)
+            if visible:
+                traces[key] = run["size"] if run["dir"][0] > 0.99 else None
+            else:
+                hidden.add(key)
     for b in page.get_text("dict", flags=pm.TEXTFLAGS_DICT & ~pm.TEXT_PRESERVE_IMAGES)["blocks"]:
         for l in b.get("lines", []):
             for s in l["spans"]:
-                if not s["text"].strip():
+                if s.get("alpha") == 0 or not s["text"].strip():
                     continue
                 x, y = s["origin"]
-                trace = traces.get((round(x, 1), round(y, 1))) if l["dir"][0] > 0.99 else None
+                key = round(x, 1), round(y, 1)
+                if key in hidden and key not in traces:
+                    continue
+                trace = traces.get(key) if l["dir"][0] > 0.99 else None
                 yield dict(s, em=vertical_em(s["size"], trace), y=y)
+
+
+def painted(paths):
+    """Keep clipping geometry, but exclude unpainted components of mixed paths."""
+    for d in paths:
+        if d["type"] == "clip":
+            yield d
+            continue
+        fill = d.get("fill") if d.get("fill_opacity") != 0 else None
+        stroke = d.get("color") if d.get("stroke_opacity") != 0 else None
+        if fill is None and stroke is None:
+            continue
+        if fill != d.get("fill") or stroke != d.get("color"):
+            d = dict(d, fill=fill, color=stroke, type="f" if fill else "s")
+        yield d
 
 
 def inside(s, b):
@@ -44,9 +66,9 @@ def rules(paths):
         r = d.get("rect")
         if r is None or r.width < 10:
             continue
-        if d.get("fill") and min(d["fill"]) < 0.85 and 0 < r.height < 3:
+        if d.get("fill_opacity") != 0 and d.get("fill") and min(d["fill"]) < 0.85 and 0 < r.height < 3:
             yield r.x0, cy(r), r.x1, r.height
-        elif d.get("color") and min(d["color"]) < 0.85 and d.get("width"):
+        elif d.get("stroke_opacity") != 0 and d.get("color") and min(d["color"]) < 0.85 and d.get("width"):
             for a, b in segments(d):
                 if abs(a.y - b.y) < 0.05 and abs(a.x - b.x) > 10:
                     yield min(a.x, b.x), a.y, max(a.x, b.x), d["width"]
@@ -59,6 +81,77 @@ def bands(ss, tol):
             rows.append([])
         rows[-1].append(s)
     return [sorted(r, key=lambda s: s["bbox"][0]) for r in rows]
+
+
+def abstract_spans(p, ss, cols):
+    """Recover the first-page abstract from ordered lines in the heading's column."""
+
+    def norm(value):
+        return re.sub(r"\s+", "", value).casefold()
+
+    label = next((s for s in ss if norm(s["text"]) == "abstract"), None)
+    if not label:
+        return
+    lines = [
+        norm(line)
+        for q in p.paragraphs
+        if q.zone == "abstract"
+        for page, line in zip(q.line_pages, q.line_texts)
+        if page == 1
+    ]
+    mid = p.page_width / 2
+    x = cx(label["bbox"])
+    narrow = p.is_two_col and abs(x - mid) > 30
+    left = cols[0].x0 if cols else 0
+    right = cols[-1].x1 if cols else p.page_width
+    first = next((norm(q["title"]) for q in p.sections if q["zone"] == "main_core" and q["page"] == 1), None)
+    em = p.body_size
+    below = [
+        s
+        for s in ss
+        if s["y"] > label["y"] + 0.4 * em
+        and left <= cx(s["bbox"]) <= right
+        and (not narrow or (cx(s["bbox"]) < mid) == (x < mid))
+        and s["em"] >= 0.7 * em
+    ]
+    rows = bands(below, 0.25 * em)
+    cursor = 0
+    matched = []
+    boundary = None
+    for i, row in enumerate(rows):
+        value = norm("".join(s["text"] for s in row))
+        if (
+            value == first
+            or re.fullmatch(r"(?:(?:1|i)\.?)?introduction", value)
+            or (re.match(r"^1\.?[a-z]", value) and all(is_bold(s) for s in row))
+        ):
+            boundary = i
+            break
+        # Anchor the geometry to complete lines in reading order, never individual words.
+        if value in lines[cursor:]:
+            cursor = lines.index(value, cursor) + 1
+            matched.append(i)
+    if not matched:
+        return
+    # A printed line can be split or reordered by the prose parser. Recover
+    # such lines between anchors, and a short final line before a known heading.
+    left = min(rows[i][0]["bbox"][0] for i in matched)
+    size = median(rows[i][0]["em"] for i in matched)
+    end = matched[-1]
+    if boundary == end + 2:
+        end += 1
+    for i in range(matched[0], end + 1):
+        row = rows[i]
+        if i not in matched and not (
+            0.8 * size < row[0]["y"] - rows[i - 1][0]["y"] < 1.55 * size
+            and abs(row[0]["bbox"][0] - left) <= 0.5 * size
+            and abs(row[0]["em"] - size) <= 0.05 * size
+        ):
+            continue
+        # Bold mathematical variables are not typographic emphasis in prose.
+        for s in row:
+            if not re.search(r"math|cmmi|cmsy|cmex", s["font"], re.I):
+                yield s
 
 
 def cells(row, em):
@@ -253,6 +346,8 @@ def columns(p, doc):
     for j in range(1, min(6, p.main_core_end_page)):
         for block in doc[j].get_text("dict", flags=pm.TEXTFLAGS_DICT & ~pm.TEXT_PRESERVE_IMAGES)["blocks"]:
             for line in block.get("lines", []):
+                if not any(s.get("alpha") != 0 for s in line["spans"]):
+                    continue
                 a, _, u, bottom = line["bbox"]
                 frac = (u - a) / width
                 if 0.35 < frac < 0.51 if p.is_two_col else 0.7 < frac < 1.04:

@@ -2501,9 +2501,139 @@ def test_v17_geometry():
     assert drift([a, a]) == 0 and drift([a, b]) > 25
 
 
+def test_v17_visible_geometry():
+    import pymupdf as pm
+    from paper_lint.visual_checks.geometry import text, painted, rules
+    from paper_lint.visual_checks.measure import measure
+
+    with pm.open() as doc:
+        page = doc.new_page()
+        page.draw_line((70, 694), (257, 694), width=0.5, stroke_opacity=0)
+        page.draw_rect((70, 695, 257, 696), color=None, fill=(0, 0, 0), fill_opacity=0)
+        page.insert_text((71, 701), "1", fontsize=6, render_mode=3)
+        page.insert_text((77, 705), "Invisible text.", fontsize=8, fill_opacity=0)
+        assert not list(text(page))
+        assert not list(painted(page.get_drawings()))
+        assert not list(rules(page.get_drawings()))
+        page.draw_rect((70, 720, 150, 750), color=(0, 0, 0), fill=(1, 0, 0), stroke_opacity=0)
+        page.draw_rect((160, 720, 240, 750), color=(0, 0, 0), fill=(1, 0, 0), fill_opacity=0)
+        fill, stroke = painted(page.get_drawings())
+        assert fill["type"] == "f" and fill["color"] is None
+        assert stroke["type"] == "s" and stroke["fill"] is None
+
+    # Real PDF round trip, including an invisible OCR layer over a bitmap.
+    with tempfile.TemporaryDirectory() as td, pm.open() as doc:
+        bitmap = pm.Pixmap(pm.csRGB, (0, 0, 216, 144), False)
+        bitmap.clear_with(245)
+        for n in range(3):
+            page = doc.new_page(width=612, height=792)
+            for x in (70, 320):
+                start = 90
+                if n == 0 and x == 70:
+                    page.insert_text((150, 75), "Abstract", fontname="hebo", fontsize=12)
+                    page.insert_text((77, 95), "We measure probability in the experiment.", fontsize=10)
+                    page.insert_text((70, 122), "1 Introduction", fontname="hebo", fontsize=12)
+                    page.insert_text((70, 140), "probability", fontname="hebo", fontsize=10)
+                    start = 153
+                if n == 1 and x == 70:
+                    page.insert_image((70, 67, 286, 211), pixmap=bitmap)
+                    for pos, label in [(92, "(a) Baseline"), (198, "(b) Results")]:
+                        page.insert_text((pos, 185), label, fontsize=6, fontname="hebo", render_mode=3)
+                    page.insert_text(
+                        (70, 225), "Figure 1: Measurements from the experimental runs.", fontsize=9
+                    )
+                    start = 252
+                for y in range(start, 665 if x == 70 and n < 2 else 722, 13):
+                    page.insert_text((x, y), "We compare several methods in this study.", fontsize=10)
+            if n < 2:
+                page.draw_line((70, 694), (257, 694), width=0.5, stroke_opacity=1 - n)
+                page.insert_text((71, 701), "1", fontsize=6, render_mode=3 * n)
+                page.insert_text(
+                    (77, 705), "A note on implementation details.", fontsize=8, render_mode=3 * n
+                )
+        path = Path(td) / "visibility.pdf"
+        doc.save(path)
+        paper = parse_paper_pdf(path)
+        assert paper.figure_regions and paper.abstract_text
+        values, _, details = measure(paper)
+        assert values["LY.abstract_bold"] == 0
+        assert details["footnotes"]["pages"] == [1]
+        assert values["LY.zero_footnotes"] == 1
+        for key in ("FG.bold_sans_subpanel", "FG.multipanel_share", "face.heading_gap"):
+            assert key not in values
+        doc[0].insert_text((77, 108), "A visible result.", fontname="hebo", fontsize=10)
+        positive = Path(td) / "visible.pdf"
+        doc.save(positive)
+        values, _, _ = measure(parse_paper_pdf(positive))
+        assert 0 < values["LY.abstract_bold"] < 1
+
+
+def test_v17_independent_frames():
+    import numpy as np
+    import pymupdf as pm
+    from paper_lint.visual_checks.axes import native, raster_frames
+    from paper_lint.visual_checks.figures import figure
+    from paper_lint.visual_checks.geometry import text
+
+    with pm.open() as doc:
+        page = doc.new_page()
+        crop = pm.Rect(66, 48, 290, 207)
+
+        def frame(x, y, w, h):
+            page.draw_quad(pm.Rect(x, y, x + w, y + h).quad, width=0.6)
+            for k in range(3):
+                xx, yy = x + k * w / 2, y + k * h / 2
+                page.draw_line((x - 3, yy), (x, yy), width=0.5)
+                page.draw_line((xx, y + h), (xx, y + h + 3), width=0.5)
+                page.insert_text((x - 10, yy + 2), str(2 - k), fontsize=7)
+                page.insert_text((xx - 2, y + h + 11), str(k), fontsize=7)
+            page.draw_line((x + 2, y + h - 2), (x + w - 2, y + 2), width=1, color=(0.7, 0.1, 0.1))
+
+        frame(90, 83, 173, 83)
+        page.draw_rect((90.2, 83, 263, 166), width=0.6)  # second outline
+        page.draw_rect((93, 142, 260, 164), width=0.6)  # legend above the x scale
+        paths = page.get_drawings()
+        assert paths[0]["items"][0][0] == "qu"
+        assert not native(crop, paths[-1:], list(text(page)))
+        # The quad alone must suffice, even without a second, rectangular outline.
+        assert len(native(crop, paths[:-2], list(text(page)))) == 1
+        axes = native(crop, paths, list(text(page)))
+        assert len(axes) == 1 and axes[0][0].height == 83
+        # A subrectangle sharing the outer scales is not an independent inset.
+        page.draw_rect((90, 124.5, 263, 166), width=0.6)
+        assert len(native(crop, page.get_drawings(), list(text(page)))) == 1
+        frame(112, 96, 50, 25)
+        values = {}
+
+        def add(key, value, extra=""):
+            values[key] = value
+
+        _, frames = figure(page, crop, page.get_drawings(), list(text(page)), 9, [], add)
+        assert frames == ["box", "box"]
+        assert math.isclose(values["pxplot.panel_size"], 11.4872)
+        assert 0 < values["pxplot.panel_spread"] < 1
+        assert math.isclose(values["FG.squashed_subplot"], 25 / 7)
+
+    rgb = np.full((250, 440, 3), 255, np.uint8)
+    for x, y, right, bottom in [(20, 20, 420, 220), (100, 70, 240, 160)]:
+        rgb[y:bottom+1, [x, right]] = 0
+        rgb[[y, bottom], x:right+1] = 0
+        rgb[y+15:bottom-10:20, x-5:x+1] = 0
+        rgb[bottom:bottom+6, x+20:right-10:20] = 0
+    frames = []
+    raster_frames(rgb, (0, 0), 2, [pm.Rect(0, 0, 220, 125)], frames)
+    assert [r.height for r, _, _ in frames] == [100, 45]
+
+
 def test_v17_visual_reference():
     from markdown_it import MarkdownIt
     from paper_lint.visual_checks import RULES, peers, decision
+
+    from paper_lint.report import _markdown_location
+    padded = "Figure 2 p.3 **similarity ** · ** another label**"
+    html = MarkdownIt().render(_markdown_location(padded))
+    assert "**" not in html and "<strong>similarity</strong>" in html
+    assert "<strong>another label</strong>" in html
 
     rows = json.loads((ROOT / "paper_lint/data/ref_visual.json").read_text())
     assert len(rows) == len({r["digest"] for r in rows}) == 149
@@ -2531,9 +2661,26 @@ def test_v17_visual_reference():
             assert new and all(not x["blocks_gate"] and "2-column" in x["criterion"] for x in new)
             assert all(x["evidence_scope"] == "document" or "p." in x["where"]
                        for x in new if x["status"] != "Good")
+    from paper_lint.visual_checks.measure import measure
+    # Recover the split line with a bold method name, but exclude bold math variables.
+    pdf = ROOT / "data/corpus_pdfs/acl_2021_acl_long_571.pdf"
+    if pdf.exists():
+        values, _, _ = measure(parse_paper_pdf(pdf))
+        assert 0 < values["LY.abstract_bold"] < .01
+    for name in ["neurips2020_oral_c7ee765f", "neurips2023_7360a91ab5", "icml2021_oral_gao21d"]:
+        pdf = ROOT / f"data/corpus_pdfs/{name}.pdf"
+        if pdf.exists():
+            values, _, _ = measure(parse_paper_pdf(pdf))
+            assert values["LY.abstract_bold"] == 0
+    pdf = ROOT / "data/corpus_pdfs/acl2023_68f039d484.pdf"
+    if pdf.exists():
+        values, where, _ = measure(parse_paper_pdf(pdf))
+        assert abs(values["FG.squashed_subplot"] - 8.389) < .01
+        assert "Figure 6 p.8" in where["FG.squashed_subplot"]
+        assert "75.22 pt" in where["FG.squashed_subplot"]
+        assert "at least 3 frames" in where["FG.open_l_axes"]
     ambiguous = ROOT / "data/corpus_pdfs/acl_2022_naacl_main_361.pdf"
     if ambiguous.exists():
-        from paper_lint.visual_checks.measure import measure
         values, _, _ = measure(parse_paper_pdf(ambiguous))
         assert "pxplot.panel_size" not in values
     pdf = ROOT / "data/corpus_pdfs/acl_2022_naacl_main_36.pdf"
@@ -2545,6 +2692,7 @@ def test_v17_visual_reference():
             result = json.loads(out.read_text())
             assert_flat(result)
             raw = result["raw_metrics"]
+            assert raw["LY.abstract_bold"] == 0
             assert raw["LY.zero_footnotes"] == 0
             assert {1, 3, 4, 5} <= set(raw["visual_geometry"]["footnotes"]["pages"])
             assert "**" not in MarkdownIt().render(out.with_suffix(".md").read_text())
@@ -2552,6 +2700,8 @@ def test_v17_visual_reference():
 
 if __name__ == "__main__":
     test_v17_geometry()
+    test_v17_visible_geometry()
+    test_v17_independent_frames()
     test_v17_visual_reference()
     test_v16_rendered_reports()
     test_v16_discourse()

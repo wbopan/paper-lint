@@ -100,7 +100,7 @@ RULES = {
         "×",
         "Frame height relative to tick size",
         "A low height in tick ems leaves little vertical space to compare values.",
-        "Inspect the shortest scaled frame. Marginal plots may intentionally be shallow.",
+        "Inspect the shortest scaled frame, including in single-frame figures. Marginal plots may intentionally be shallow.",
     ),
     "LY.abstract_bold": (
         "%",

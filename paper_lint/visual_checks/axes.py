@@ -54,6 +54,12 @@ def segments(d):
             yield r.tl, r.bl
             yield r.bl, r.br
             yield r.tr, r.br
+        elif item[0] == "qu":
+            q = item[1]
+            yield q.ul, q.ur
+            yield q.ul, q.ll
+            yield q.ll, q.lr
+            yield q.ur, q.lr
 
 
 def native(box, paths, spans):
@@ -68,7 +74,11 @@ def native(box, paths, spans):
         if d["type"] == "clip":
             clips[tuple(d["scissor"])] += 1
             continue
-        if len(d["items"]) == 1 and d["items"][0][0] == "re":
+        if (
+            len(d["items"]) == 1
+            and d["items"][0][0] in {"re", "qu"}
+            and all(min(abs(p.x - q.x), abs(p.y - q.y)) < 0.08 for p, q in segments(d))
+        ):
             rects.append(d["rect"])
         if not d.get("color"):
             continue
@@ -275,7 +285,7 @@ def steminfo(a, b, idx):
     return tt, mm
 
 
-def numeric_ticks(a, b):
+def numeric_ticks(a, b, stems):
     x, y, u, v = b
     e = a["em"]
     result = {}
@@ -296,7 +306,12 @@ def numeric_ticks(a, b):
                 g = y - r[3] if edge == "T" else r[1] - v
                 if t < x - 0.7 * em or t > u + 0.7 * em:
                     continue
-            if -0.28 * em <= g <= 1.55 * em:
+            # A legend can sit just above the actual x scale. Only count labels
+            # registered to this edge's ticks, or directly beside a stemless spine.
+            marked = len(stems[edge]) >= 2
+            if marked and not any(abs(t - pos) <= 0.55 * em for pos in stems[edge]):
+                continue
+            if -0.28 * em <= g <= (1.55 if marked else 0.75) * em:
                 slots.append((t, g, r))
         # A numeric scale needs aligned terminals. An isolated label is not a scale.
         if slots:
@@ -331,7 +346,7 @@ def inspect_axis(a, prop, idx):
     b = prop["b"]
     sides = side_info(a, b, idx)
     stems, tids = steminfo(a, b, idx)
-    nums = numeric_ticks(a, b)
+    nums = numeric_ticks(a, b, stems)
     nc = {k: len(centers([cy(z) if k in "LR" else cx(z) for z in num], 0.75)) for k, num in nums.items()}
     tc = {k: len(v) for k, v in stems.items()}
     sides0 = {k: s for k, s in sides.items() if not s["dash"] and s["lum"] < 0.91}
@@ -348,17 +363,18 @@ def inspect_axis(a, prop, idx):
     n = max(nc.values())
     nt = max(tc.values())
     reason = None
+    # Repeated clipping to the same frame is also evidence for plots with shared scales.
     if (
         strong_l
         and n >= 2
-        and (prop["clip"] or nt >= 2 or (n >= 3 and prop["rect"]) or (nc["L"] >= 2 and nc["B"] >= 2))
+        and (nt >= 2 or (nc["L"] >= 2 and nc["B"] >= 2) or (prop["clip"] >= 2 and max(nc["L"], nc["B"]) >= 3))
     ):
         reason = "L+scale"
     elif strong_l and max(tc["L"], tc["B"]) >= 2 and (prop["clip"] >= 2 or sum(tc.values()) >= 4):
         reason = "L+ticks"
     elif is_l and nt >= 2 and n >= 2:
         reason = "faintL+scale"
-    elif (prop["clip"] >= 2 and prop["rect"]) and (n >= 2 or nt >= 2):
+    elif (prop["clip"] >= 2 and prop["rect"]) and nt >= 2:
         reason = "clip+scale"
     if reason and style == "open" and not prop["clip"] and not prop["rect"] and inside_origin(spines, idx):
         return dict(**prop, score=score, accepted=False, discard="interior-origin")
@@ -377,24 +393,31 @@ def inspect_axis(a, prop, idx):
     )
 
 
+def conflicts(b, other, limit, independent):
+    """Suppress repeated outlines and partial overlaps, retaining independently scaled insets."""
+    small, large = sorted((b, other), key=area)
+    coverage = overlap(small, large)
+    if coverage <= limit:
+        return False
+    inset = (
+        coverage >= 0.98
+        and area(small) < 0.75 * area(large)
+        and small[0] > large[0] + 1.5
+        and small[3] < large[3] - 1.5
+    )
+    return not (inset and independent)
+
+
 def inspect(a):
     index = SegmentIndex(a["segs"])
     candidates = []
     for prop in proposals(a, index):
         candidates.append(inspect_axis(a, prop, index))
-    # Reject internal boxes and legends as separate plot panels. Keep their coordinates for legend QA.
     out = []
-
-    def order(o):
-        reliable = o["score"]["stem"]["L"] >= 2 or o["score"]["stem"]["B"] >= 2
-        return (o["style"] == "none" and not reliable, -area(o["b"]), -len(o["spines"]))
-
-    for e in sorted([e for e in candidates if e["accepted"]], key=order):
-        old = next((x for x in out if max(overlap(e["b"], x["b"]), overlap(x["b"], e["b"])) > 0.20), None)
-        if old:
-            e["accepted"] = False
-            e["discard"] = "inside" if overlap(e["b"], old["b"]) > 0.9 else "overlap"
-        else:
+    for e in sorted((c for c in candidates if c["accepted"]), key=lambda c: -area(c["b"])):
+        # An inset needs its own two scales, not just numbers near one outer spine.
+        independent = all(e["score"]["stem"][side] >= 2 for side in "LB")
+        if not any(conflicts(e["b"], old["b"], 0.20, independent) for old in out):
             out.append(e)
     out.sort(key=lambda u: (u["b"][1], u["b"][0]))
     return out
@@ -559,5 +582,5 @@ def raster_frames(rgb, origin, zoom, images, frames):
         b = pm.Rect([(q + 0.5 + origin[j % 2]) / zoom for j, q in enumerate(item)])
         if not any(overlap(b, r) >= 0.95 for r in images):
             continue
-        if not any(max(overlap(b, r), overlap(r, b)) > 0.1 for r, _, _ in frames):
+        if not any(conflicts(b, r, 0.1, independent=True) for r, _, _ in frames):
             frames.append((b, "box", None))
