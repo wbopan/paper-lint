@@ -2662,12 +2662,19 @@ def test_v17_visual_reference():
             assert all(x["evidence_scope"] == "document" or "p." in x["where"]
                        for x in new if x["status"] != "Good")
     from paper_lint.visual_checks.measure import measure
+    from paper_lint.visual_checks.geometry import _MATH_FONT
+    for font in ("NCVTXN+CMBSY10", "CMMIB10", "MSBM10", "MSAM7", "EUFM10", "EUSB10",
+                 "EURB10", "TXBSY", "PXBSY", "CambriaMath"):
+        assert _MATH_FONT.search(font), font
+    for font in ("NimbusRomNo9L-Medi", "URWPalladioL-Bold", "CMBX10"):
+        assert not _MATH_FONT.search(font), font
     # Recover the split line with a bold method name, but exclude bold math variables.
     pdf = ROOT / "data/corpus_pdfs/acl_2021_acl_long_571.pdf"
     if pdf.exists():
         values, _, _ = measure(parse_paper_pdf(pdf))
         assert 0 < values["LY.abstract_bold"] < .01
-    for name in ["neurips2020_oral_c7ee765f", "neurips2023_7360a91ab5", "icml2021_oral_gao21d"]:
+    for name in ["neurips2020_oral_c7ee765f", "neurips2023_7360a91ab5",
+                 "icml2021_oral_gao21d", "neurips2021_oral_5bbccb51"]:
         pdf = ROOT / f"data/corpus_pdfs/{name}.pdf"
         if pdf.exists():
             values, _, _ = measure(parse_paper_pdf(pdf))

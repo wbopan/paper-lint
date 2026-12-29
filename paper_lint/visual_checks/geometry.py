@@ -11,6 +11,9 @@ from ..figure_lint.extract import is_bold
 from ..pdf_parser import is_mono_span
 from .axes import cx, cy, segments
 
+# Computer Modern, TX/PX, AMS and Euler mathematical faces, including PDF subset names.
+_MATH_FONT = re.compile(r"math|(?:cm|tx|px)(?:mi|b?sy|ex)|ms[ab]m|eu[fsr][mb]", re.I)
+
 
 def vertical_em(size, trace):
     return size**2 / trace if trace and trace > 0 else size
@@ -150,7 +153,7 @@ def abstract_spans(p, ss, cols):
             continue
         # Bold mathematical variables are not typographic emphasis in prose.
         for s in row:
-            if not re.search(r"math|cmmi|cmsy|cmex", s["font"], re.I):
+            if not _MATH_FONT.search(s["font"]):
                 yield s
 
 
