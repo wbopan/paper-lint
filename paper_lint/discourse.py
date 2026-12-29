@@ -58,7 +58,10 @@ CITE = re.compile(
     rf"\[(?:[\d,; –—-]+|[A-Z][A-Za-z+]+\d\d[a-z]?)\]|\b{AUTHOR}(?:,? +| *\( *){YEAR}\b"
 )
 AUTHOR_YEAR = re.compile(rf"\b{AUTHOR}(?:,? +| *\( *){YEAR}\b")
-CITATION_KEY = re.compile(r"\[([A-Z][A-Za-z+]*\d\d[a-z]?)\]")
+KEY = r"[A-Z][A-Za-z+]*\d\d[a-z]?"
+CITATION_KEY = re.compile(rf"\[({KEY})\]")
+KEY_GROUP = re.compile(rf"\[({KEY}(?:\s*[,;]\s*{KEY})*)\]")
+NUMBERED_ENTRY = re.compile(r"^[ \t]*\[([1-9]\d{0,2})\][ \t]+\S", re.MULTILINE)
 NUMBER_GROUP = re.compile(r"\[([1-9]\d{0,2}(?:\s*[,;–—-]\s*[1-9]\d{0,2})*)\]")
 INTERVAL = re.compile(
     r"(?:\b(?:interval|range|domain)(?:\s+of)?|[∈=])\s*$", re.IGNORECASE
@@ -383,12 +386,25 @@ def citation_count(paper, text):
     # The PDF parser groups alphanumeric labels with author-year papers.
     # Check the printed keys, even when several entries share a PDF block.
     count = 0
-    if CITATION_KEY.search(text):
+    if groups := KEY_GROUP.findall(text):
         labels = set(CITATION_KEY.findall(paper.ref_raw_text))
-        count = sum(key in labels for key in CITATION_KEY.findall(text))
+        count = sum(
+            all(key.strip() in labels for key in re.split("[,;]", group))
+            for group in groups
+        )
     if paper.citation_style != "numbered":
-        return count + len(AUTHOR_YEAR.findall(text))
+        count += len(AUTHOR_YEAR.findall(text))
+        if paper.ref_numbers:
+            return count
     valid = paper.ref_numbers
+    # Short bibliographies can lack both a numbered style and parsed labels.
+    # Only trust consecutive entry headers, never infer a range from body text.
+    if not valid and NUMBER_GROUP.search(text):
+        numbers = [int(n) for n in NUMBERED_ENTRY.findall(paper.ref_raw_text)]
+        if len(numbers) >= 2 and numbers == list(range(1, len(numbers) + 1)):
+            valid = set(numbers)
+    if not valid:
+        return count
     for match in NUMBER_GROUP.finditer(text):
         if INTERVAL.search(text[: match.start()]):
             continue

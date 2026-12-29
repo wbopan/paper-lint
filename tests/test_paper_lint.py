@@ -2284,7 +2284,8 @@ def test_v16_discourse():
                     "The model predicts a token from the same input. "
                     "Smith (Smith, 2022) may report a likely gain in Figure 2. "
                     "Appendix A provides the data. We cannot verify this.")
-    paper = Item(citation_style="author_year", paragraphs=[opening, examples], sections=[{"zone": "appendix", "title": "A Details"}],
+    paper = Item(citation_style="author_year", ref_numbers=set(), ref_raw_text="",
+                 paragraphs=[opening, examples], sections=[{"zone": "appendix", "title": "A Details"}],
                  abstract_text="Small classifiers have several advantages for this task.")
 
     def run():
@@ -2333,7 +2334,19 @@ def test_v16_discourse():
     assert citation_count(paper, "See [AB+21] and [CD18].") == 1
     assert citation_count(paper, "[1, 2] and [0, T]") == 0
     assert citation_count(paper, "Usher (2018) and Liu et al. (2019)") == 2
+    paper.ref_raw_text = "[SK18] Smith and King. 2018.\n[Ste20] Stern. 2020."
+    assert citation_count(paper, "See [SK18, Ste20].") == 1
+    assert citation_count(paper, "See [SK18; Ste20].") == 1
+    assert citation_count(paper, "See [SK18] and [Ste20].") == 2
+    assert citation_count(paper, "See [SK18, Unknown20] or [X19; Ste20].") == 0
+    paper.ref_raw_text = "[1] First entry.\n[3] Third entry."
+    assert citation_count(paper, "[1, 2] and [3]") == 0
+    paper.ref_raw_text = "\n".join(f"[{i}] Study {i}." for i in range(1, 6))
+    assert citation_count(paper, "See [1, 2] and [3-5].") == 2
+    assert citation_count(paper, "interval [1, 2], [0, 1], [6], [3-6]") == 0
     paper.citation_style = "numbered"
+    assert citation_count(paper, "Previous methods [1] and [2] also report this effect.") == 2
+    assert not paper.ref_numbers
     paper.ref_numbers = {1, 2, 3, 5}
     assert citation_count(paper, "See [1, 2] and [1–3, 5].") == 2
     assert citation_count(paper, "[0, 1] [0, T] [1–5] [6] [5–2] [2, 7]") == 0
