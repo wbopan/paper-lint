@@ -19,7 +19,7 @@ def vertical_em(size, trace):
     return size**2 / trace if trace and trace > 0 else size
 
 
-def text(page):
+def text(page, *, directions=False):
     # Microtype stretches only the horizontal axis. Match PDF glyph origins before undoing it.
     traces = {}
     hidden = set()
@@ -41,6 +41,8 @@ def text(page):
                 if key in hidden and key not in traces:
                     continue
                 trace = traces.get(key) if l["dir"][0] > 0.99 else None
+                if directions:
+                    s = dict(s, direction=l["dir"], line=l["bbox"])
                 yield dict(s, em=vertical_em(s["size"], trace), y=y)
 
 

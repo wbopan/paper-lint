@@ -459,10 +459,14 @@ def semantic_checks(sem, refs):
 
 
 def collect(result, paper, refs, venue, tex=None):
+    from .extensions import checks as extra_checks
+
     ts = result["text_stats"]
     checks = []
     if ts["status"] == "OK":
         checks.extend(writing_checks(paper, ts, tex))
+        if paper.parse_integrity_ok:
+            checks.extend(extra_checks(paper, result, "density"))
         values, evidence = measure_sections(paper, tex)
         result["raw_metrics"]["sections"] = values
         if "Conclusion" in values:
@@ -478,6 +482,7 @@ def collect(result, paper, refs, venue, tex=None):
         from .visual_checks import checks as printed_checks
 
         checks.extend(printed_checks(paper, result))
+        checks.extend(extra_checks(paper, result, "printed"))
         tables = measure_tables(paper)
         if tables:
             checks.append(table_layout_check(tables, refs["table_layout"], result["paper"]["sha256"]))

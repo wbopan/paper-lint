@@ -29,7 +29,7 @@ def decode(a):
     return np.stack([a >> 16, (a >> 8) & 255, a & 255], axis=1).astype(np.int16)
 
 
-def palette(rgb, z):
+def palette(rgb, z, *, with_rgb=False):
     colors, flat = flatmask(rgb)
     ids, n = np.unique(
         colors[
@@ -47,7 +47,10 @@ def palette(rgb, z):
     keep = n >= max(z * z, n.sum() * 0.01)
     if n.sum() < 5 * z * z or n[keep].sum() < n.sum() / 2:
         return None
-    lab = rgb2lab(decode(ids[keep]) / 255.0)
+    selected = decode(ids[keep]) / 255.0
+    lab = rgb2lab(selected)
+    if with_rgb:
+        return lab, selected
     return lab, n[keep] / n[keep].sum()
 
 

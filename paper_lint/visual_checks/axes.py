@@ -62,7 +62,7 @@ def segments(d):
             yield q.ur, q.lr
 
 
-def native(box, paths, spans):
+def native(box, paths, spans, *, scales_out=None):
     nums = [
         dict(b=s["bbox"], s=s["em"]) for s in spans if re.fullmatch(r"[+−–-]?\d*\.?\d+%?", s["text"].strip())
     ]
@@ -127,6 +127,8 @@ def native(box, paths, spans):
                 if side in "LB" and scales["num"][side] >= 2
             )
         ]
+        if scales_out is not None:
+            scales_out[tuple(entry["b"])] = entry["numbers"]
         result.append((pm.Rect(entry["b"]), entry["style"], float(np.median(ticks)) if ticks else None))
     return result
 

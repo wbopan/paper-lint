@@ -393,7 +393,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--bib", help="Explicit path to .bib file")
     ap.add_argument("--only", help="Choose figure,writing,zlab checks. Local spaCy checks always run.")
     ap.add_argument(
-        "--slice",
+        "--slice", "--domain",
         default="all",
         choices=(*VENUES, "ai_ml"),
         help="2020–2023 reference subgroup for primary percentile comparison (default: all)",

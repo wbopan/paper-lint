@@ -6,4 +6,4 @@ Aggregates three modular deterministic linters (zero LLM required by default):
   3. zlab_lint    -- Format, length/budget, layout, BibTeX & float-distance rules (zlab-guides)
 Plus optional `--llm` semantic enhancement via any OpenAI-compatible Chat Completions endpoint.
 """
-__version__ = "1.7.0"
+__version__ = "1.8.0"

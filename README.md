@@ -1,4 +1,4 @@
-# paper-lint 1.7.0
+# paper-lint 1.8.0
 
 > Use these diagnostics to improve readability and presentation. Avoid edits made only to change a number, and tell the user when a warning does not fit the paper.
 
@@ -96,6 +96,12 @@ These are review prompts. They never block strict mode. Most compare against one
 
 Panel comparisons use independently detected axes frames, including insets. Tick size, panel lettering and arrowheads require native PDF evidence. Mixed image and vector figures retain their native geometry. Solid-color comparisons use repeated printed pixels and may exclude photographs. Table heading overhang requires aligned body rows. A full-width table on a one-column page is inapplicable.
 
+## Compound nouns, captions and PDF proofs
+
+Version 1.8 adds 13 advisory comparisons. In the writing pillar, `distinct_hyp2` locates a pair of adjacent sentences in one section and lists distinct hyphenated modifiers before common nouns. Each sentence needs a finite verb and 8–60 alphabetic words. A spelling must appear intact in a visible PDF span on the paragraph’s pages. This conservative test can miss modifiers split across spans. The body compound count uses adjacent common nouns linked by a compound dependency per 100 alphabetic words. Pairs missing from the early ML/NLP vocabulary help select examples only. Both density checks use 102 early ML/NLP papers or 17 early Systems papers with `--domain systems` (an alias for `--slice systems`), before excluding the input.
+
+The figure pillar compares table band fill, printed caption lengths and heights, neighboring plot clearance, solid color lightness levels, inline emphasis, header rule spacing, adjacent figures and tables, and full-width floats on pages 2–7. Band fill includes neighboring content at the same height. The caption comparison requires a complete observed sequence of figure numbers. The plot comparison needs a unique vertical title, a numeric scale and a left neighbor. Only eight early two-column papers supply this comparison. Review numbers require a repeated margin sequence and a verified ink overlap. Wrapped links require a shared destination on successive lines in the same column. Both PDF checks use direct evidence without a percentile threshold.
+
 ## Rebuilding and testing
 
 ```bash
@@ -105,6 +111,8 @@ python scripts/build_ref_stats.py --rebuild
 nice -n 10 python scripts/build_semantic_stats.py --rebuild
 python scripts/build_patterns.py
 python scripts/build_visual_stats.py
+python scripts/build_extensions.py density
+python scripts/build_extensions.py printed
 uv build --wheel --offline
 ```
 

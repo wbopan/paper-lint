@@ -1356,7 +1356,7 @@ def test_v12_parser_and_cli():
         subprocess.check_output(
             cmd + ["--version"], cwd=ROOT, text=True, timeout=30
         ).strip()
-        == "paper-lint 1.7.0"
+        == "paper-lint 1.8.0"
     )
     with tempfile.TemporaryDirectory() as td:
         path = Path(td) / "sample.pdf"
@@ -1754,7 +1754,14 @@ def test_v13_corpus_and_checks():
             from paper_lint.visual_checks import RULES
             assert len(RULES) == 26 and RULES.keys() <= rows.keys()
             assert all(not rows[k]["blocks_gate"] for k in RULES)
-            assert len(rows.keys() - added - patterns - RULES.keys()) == 60 and data["summary"]["high"] > 0
+            from paper_lint.extensions import TEXT, VISUAL
+            extra = TEXT.keys() | VISUAL.keys()
+            assert len(extra) == 13
+            assert rows.keys() & extra == extra - {"TB.narrow_fill", "route.third", "review.collision"}
+            assert all(not rows[k]["blocks_gate"] for k in rows.keys() & extra)
+            assert rows["body_nn100"]["evidence_scope"] == "document"
+            assert rows["distinct_hyp2"]["evidence_scope"] == "point"
+            assert len(rows.keys() - extra - added - patterns - RULES.keys()) == 60 and data["summary"]["high"] > 0
             assert all(rows[k]["priority"] == "Mid" and not rows[k]["blocks_gate"] for k in added)
             assert_evidence(rows, data, md.read_text())
             layout = rows["TB.layout_density"]
@@ -2705,7 +2712,109 @@ def test_v17_visual_reference():
             assert "**" not in MarkdownIt().render(out.with_suffix(".md").read_text())
 
 
+def test_v18_density_and_calibration():
+    import pymupdf as pm
+    from types import SimpleNamespace
+    from paper_lint import density
+    from paper_lint.extensions import reference, assess
+
+    rows = reference("density")
+    for systems, n in [(False, 102), (True, 17)]:
+        sample = [r["values"]["body_nn100"] for r in rows if r["systems"] == systems and r["year"] < 2023]
+        assert len(sample) == n
+        assert assess("body_nn100", 4.5, sample, "")[0] == (not systems)
+    assert not assess("distinct_hyp2", 4, [2, 4, 4], "")[0]
+    assert assess("distinct_hyp2", 5, [2, 4, 4], "")[0]
+    sentences = ("We use a high-quality training set to estimate the transfer cost. "
+                 "We use a high-quality low-cost model to estimate the transfer cost.")
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "test.pdf"
+        with pm.open() as doc:
+            page = doc.new_page()
+            page.insert_text((40, 70), sentences.replace("low-cost", "low-\ncost").replace(". We", ".\nWe"))
+            page.insert_text((40, 160), "low-cost", render_mode=3)
+            page.insert_text((40, 180), "low-cost", fill_opacity=0)
+            doc.save(path)
+        para = SimpleNamespace(zone="main_core", page_start=1, page_end=1, section="Methods", text=sentences)
+        paper = SimpleNamespace(path=path, paragraphs=[para], abstract_text="")
+        values, where, terms = density.measure(paper)
+        assert values["distinct_hyp2"] == 1 and sentences in where["distinct_hyp2"]
+        assert "high-quality" in where["distinct_hyp2"].split(" · ")[2]
+        assert "low-cost" not in where["distinct_hyp2"].split(" · ")[2]
+        assert "transfer cost" in terms and values["body_nn100"] > 0 and "transfer cost" in where["body_nn100"]
+        assert "novel_nn100" not in values
+
+
+def test_v18_printed():
+    import pymupdf as pm
+    import numpy as np
+    from paper_lint.visual_checks.geometry import text
+    from paper_lint.visual_checks.printed import band_fill, wide, mixed, steps, style, caption_rows, optical, rails
+    from paper_lint.visual_checks.proof import wraps, signatures, collisions
+    cols = [pm.Rect(50, 20, 240, 710), pm.Rect(260, 20, 450, 710)]
+    box = pm.Rect(80, 60, 210, 160)
+    assert not wide(box, box, cols) and wide(box, pm.Rect(50, 170, 450, 184), cols)
+    assert not wide(box, box, [cols[0]])
+    assert mixed([(box, "figure"), (box + (0, 110, 0, 110), "table")], [], 10)
+    assert not mixed([(box, "figure"), (box + (0, 110, 0, 110), "table")],
+                     [dict(y=165, bbox=(90, 160, 120, 166))], 10)
+    for name in ["CMBSY10", "CMBX10", "CMSY7", "CMMI12", "MSBM10"]:
+        assert not style(dict(font=name, flags=16))
+    sw = np.array([[20, 0, 0], [26, 0, 0], [39, 0, 0]]), np.array([[1, 0, 0]] * 3)
+    assert steps(sw) == 2
+    with pm.open() as doc:
+        page = doc.new_page()
+        assert band_fill(page, box, 50, 450) is None
+        page.draw_rect(box, width=1)
+        assert band_fill(page, box, 50, 450) < .35
+        page.draw_rect(pm.Rect(290, 60, 430, 160), width=1)
+        assert band_fill(page, box, 50, 450) > .85
+        for y in (220, 235, 250):
+            page.insert_text((80, y), "Header             Data", fontsize=10)
+        spans = list(text(page, directions=True))
+        assert len(caption_rows(spans, pm.Rect(80, 209, 205, 253), 11, [])) == 3
+        lines = [(80, y, 210, .5) for y in (206, 225, 255)]
+        for l, y, r, t in lines:
+            page.draw_line((l, y), (r, y), width=t)
+        assert 0 < optical(page, pm.Rect(80, 205, 210, 256), spans, lines) < 1
+        left, right = pm.Rect(50, 300, 146, 400), pm.Rect(177, 300, 277, 400)
+        page.draw_rect(left)
+        page.draw_rect(right)
+        page.insert_text((157, 367), "Accuracy", rotate=90, fontsize=9)
+        for y in (325, 375):
+            page.insert_text((163, y), "10", fontsize=9)
+        ss = list(text(page, directions=True))
+        ticks = [s["bbox"] for s in ss if s["text"] == "10"]
+        scales = {tuple(left): {"L": [], "R": []}, tuple(right): {"L": ticks}}
+        gap, own, j = next(rails(page, [left, right], scales, ss))
+        assert 0 <= gap < own and j == 2
+        scales[tuple(right)]["L"] = ticks[:1]
+        assert not list(rails(page, [left, right], scales, ss))
+        assert collisions(doc, {1: signatures(ss, cols, [])}) is None
+    a, m, b = pm.Rect(206, 60, 239, 70), pm.Rect(49, 68, 51, 70), pm.Rect(50, 73, 80, 83)
+    items = [(a, "dest", 0), (m, "dest", None), (b, "dest", 0)]
+    assert list(wraps(items, cols, 10, 13)) == [[items[1]]]
+    assert list(wraps(items[::2], cols, 10, 13)) == [[]]
+    assert not list(wraps(items[:2] + [(b, "other", 0)], cols, 10, 13))
+    assert not list(wraps(items[:2] + [(b, "dest", 1)], cols, 10, 13))
+    with pm.open() as doc:
+        runs = {}
+        for i in (1, 2):
+            page = doc.new_page()
+            for n in range(10):
+                page.insert_text((20, 80 + 12*n), str(i*100+n), fontsize=8, color=(.75,)*3)
+            page.insert_text((100, 200), "BBBB", fontsize=10)
+            page.insert_text((100, 200), str(i*100+10), fontsize=8, color=(.75,)*3)
+            runs[i] = signatures(list(text(page)), cols, [])
+        assert collisions(doc, {1: runs[1]}) is None
+        assert collisions(doc, runs)[0] == 2
+        assert collisions(doc, {i: signatures(list(text(doc[i-1])), cols, [pm.Rect(80, 170, 150, 220)])
+                                for i in runs})[0] == 0
+
+
 if __name__ == "__main__":
+    test_v18_density_and_calibration()
+    test_v18_printed()
     test_v17_geometry()
     test_v17_visible_geometry()
     test_v17_independent_frames()

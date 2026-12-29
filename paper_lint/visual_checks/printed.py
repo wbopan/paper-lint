@@ -1,0 +1,452 @@
+"""Additional printed comparisons, independent of the original visual reference."""
+
+import re
+from collections import defaultdict
+from colorsys import rgb_to_hsv
+from itertools import combinations, groupby, pairwise
+from statistics import median
+
+import numpy as np
+import pymupdf as pm
+
+from ..pdf_parser import is_bold_span, is_mono_span
+from .axes import cx, cy, native, supported
+from .figures import palette
+from .geometry import _MATH_FONT, bands, columns, inside, painted, rules, text
+from .proof import collisions, isolate, links, signatures
+
+
+def envelope(boxes):
+    result = pm.Rect()
+    for b in boxes:
+        result |= pm.Rect(b)
+    return result
+
+
+def band_fill(page, box, left, right):
+    clip = pm.Rect(left, round(box.y0, 2) + 2, right, round(box.y1, 2) - 2) & page.rect
+    if clip.height < 4 or clip.width < 10:
+        return
+    pix = page.get_pixmap(matrix=pm.Matrix(1.5, 1.5), clip=clip, colorspace=pm.csGRAY, annots=False)
+    x = np.flatnonzero(
+        np.frombuffer(pix.samples_mv, np.uint8).reshape(pix.height, pix.width).min(axis=0) < 225
+    )
+    if len(x):
+        return round(float(x[-1] - x[0] + 1) / (1.5 * round(right - left, 2)), 4)
+
+
+def wide(box, cap, cols):
+    if len(cols) != 2:
+        return False
+    a, b = cols
+    if cap.width > a.width + 12 or cap.x0 < a.x1 - 4 and cap.x1 > b.x0 + 4:
+        return True
+    if not (box.x0 < a.x1 - 4 and box.x1 > b.x0 + 4):
+        return False
+    return box.width >= 1.18 * a.width or abs(cx(box) - (a.x0 + b.x1) / 2) < min(
+        abs(cx(box) - cx(c)) for c in cols
+    )
+
+
+def steps(sw):
+    lab, rgb = sw
+    hue = [360 * rgb_to_hsv(*c)[0] for c in rgb]
+    best = 0
+    for center in hue:
+        chosen = []
+        for light, h in sorted(zip(lab[:, 0], hue)):
+            if abs((h - center + 180) % 360 - 180) <= 15 and (not chosen or light - chosen[-1] >= 8):
+                chosen.append(light)
+        best = max(best, len(chosen))
+    return best
+
+
+def projection(mask, x, y, b):
+    l, t, r, u = [round(v * 6) for v in b]
+    l = max(0, l - x)
+    t = max(0, t - y)
+    crop = mask[t : max(t, u - y), l : max(l, r - x)]
+    a = np.flatnonzero(crop.sum(axis=0) >= 3)
+    c = np.flatnonzero(crop.sum(axis=1) >= 3)
+    if len(a) and len(c):
+        return pm.Rect(
+            (x + l + a[0]) / 6, (y + t + c[0]) / 6, (x + l + a[-1] + 1) / 6, (y + t + c[-1] + 1) / 6
+        )
+
+
+def rails(page, frames, scales, ss):
+    rotated = {tuple(s["line"]) for s in ss if abs(s["direction"][1]) > 0.995}
+    for frame in frames:
+        ticks = scales[tuple(frame)]["L"]
+        if len(ticks) < 2:
+            continue
+        em = median(pm.Rect(t).height for t in ticks)
+        group = envelope(ticks)
+        if (
+            em < 1.5
+            or group.x1 > frame.x0 + 0.23 * em
+            or group.x0 < frame.x0 - 7 * em
+            or group.height < 1.5 * em
+        ):
+            continue
+        labels = [
+            b
+            for v in rotated
+            if -0.32 * em <= group.x0 - (b := pm.Rect(v)).x1 <= 1.35 * em
+            and abs(cy(b) - cy(frame)) <= 0.18 * frame.height
+            and 0.38 * em <= b.width <= 2.35 * em
+            and b.height >= 1.6 * em
+            and min(b.y1, frame.y1) - max(b.y0, frame.y0) >= 0.75 * min(b.height, frame.height)
+        ]
+        if len(labels) != 1:
+            continue
+        label = labels[0]
+        left = [
+            b
+            for b in frames
+            if b.x1 <= label.x0 + 0.32 * em
+            and min(b.y1, frame.y1) - max(b.y0, frame.y0) >= 0.60 * min(b.height, frame.height)
+            and min(b.y1, label.y1) - max(b.y0, label.y0) >= 0.8 * label.height
+        ]
+        if not left:
+            continue
+        prev = max(left, key=lambda b: b.x1)
+        # A second scale on the previous frame is allowed only when
+        # the candidate cannot be its right-hand title.
+        right = scales[tuple(prev)]["R"]
+        if right and label.x0 - envelope(right).x1 <= 1.35 * em:
+            continue
+        clip = group | label
+        clip.x0 = cx(prev)
+        layers = isolate(page, clip + (-1, -1, 1, 1), 6)
+        if layers is None:
+            continue
+        raw, delta, _, x, y = layers
+        title = projection(delta > 35, x, y, label)
+        scale = projection(delta > 35, x, y, group)
+        if (
+            not title
+            or not scale
+            or title.height < 0.45 * label.height
+            or title.width > 0.99 * label.width + 0.45
+        ):
+            continue
+        other = projection(raw < 220, x, y, (cx(prev), title.y0, min(label.x0, title.x0), title.y1))
+        if not other or scale.x0 < title.x1 or other.x1 > title.x0:
+            continue
+        yield (
+            title.x0 - other.x1,
+            scale.x0 - title.x1,
+            1 + sum(cx(b) < cx(frame) and b.y0 <= cy(frame) <= b.y1 for b in frames),
+        )
+
+
+def optical(page, b, ss, lines):
+    if not ss:
+        return
+    em = median(s["em"] for s in ss)
+    rows = bands([s for s in ss if 0.55 * em <= s["em"] <= 1.28 * em], 0.24 * em)
+    full = sorted(
+        (y, l, r, t)
+        for l, y, r, t in lines
+        if min(r, b.x1) - max(l, b.x0) >= 0.88 * b.width
+        and abs((l + r) / 2 - cx(b)) <= 0.065 * b.width
+        and b.y0 - 4 < y < b.y1 + 4
+    )
+    if len(full) < 3 or len(rows) < 3:
+        return
+    y, l, r, t = full[1]
+    n = sum(row[0]["y"] < y for row in rows)
+    if not 0 < n <= min(3, len(rows) / 2):
+        return
+    a, c = rows[n - 1 : n + 1]
+    top, bot = a[0]["y"], c[0]["y"]
+    if (
+        bot - top < 0.8 * em
+        or not full[0][0] < top < y < bot < full[2][0]
+        or any(abs(median(s["em"] for s in row) - em) > 0.03 * em for row in (a, c))
+    ):
+        return
+    pix = page.get_pixmap(
+        matrix=pm.Matrix(8, 8), colorspace=pm.csGRAY, clip=pm.Rect(l, top - 0.6 * em, r, bot), annots=False
+    )
+    if not pix.width or not pix.height:
+        return
+    mat = np.frombuffer(pix.samples_mv, np.uint8).reshape(pix.height, pix.width)
+    if np.any(
+        ((mat < 245).mean(axis=1) > 0.8) & (abs((np.arange(pix.height) + pix.y + 0.5) / 8 - y) > t / 2 + 0.2)
+    ):
+        return
+    mask = mat < 172
+    mask[:, mask.all(axis=0)] = False
+    pos = (np.flatnonzero((mask.sum(axis=1) > 1) & (mask.mean(axis=1) < 0.8)) + pix.y + 0.5) / 8
+    above = pos[pos < y - t / 2 - 0.2]
+    below = pos[pos > y + t / 2 + 0.2]
+    if len(above) and len(below):
+        return t / (below.min() - above.max() - 0.125)
+
+
+def style(s):
+    if (
+        _MATH_FONT.search(s["font"])
+        or re.search("cmbx|cmbsy|cmssbx|cmti|symbol|stix|msbm", s["font"], re.IGNORECASE)
+        or s["flags"] & 1
+    ):
+        return 0
+    return (
+        int(is_bold_span(s))
+        | (s["flags"] & 2)
+        | (4 if is_mono_span(s) else 0)
+        | (8 if "smallcap" in s["font"].lower() else 0)
+    )
+
+
+def emphasis(ss, col, em, body, links0):
+    for row in bands([s for s in ss if inside(s, col) and 0.67 * em <= s["em"] <= 1.29 * em], 0.13 * em):
+        if not 0.82 * em <= median(s["em"] for s in row) <= 1.18 * em:
+            continue
+        ordered = sorted(row, key=lambda s: s["bbox"][0])
+        line = "".join(s["text"] for s in ordered)
+        norm = re.sub(r"\W", "", line)
+        if len(norm) < 6 or norm not in body or "@" in line:
+            continue
+        if all(is_bold_span(s) for s in row) and re.match(r"^\d", line):
+            continue
+        last = 0
+        end = 0.0
+        for j, s in enumerate(ordered):
+            a, _, b, _ = s["bbox"]
+            kind = style(s)
+            if not kind or any(inside(s, l["from"]) for l in links0):
+                last = 0
+                continue
+            if last != kind or a > end + 0.73 * em:
+                start = a
+                phrase = []
+                skip = j == 0 and bool(kind & 1) and abs(a - col.x0) < 1.5 * em
+            last, end = kind, b
+            phrase.append(s["text"].strip())
+            if not skip:
+                yield (end - start) / col.width, " ".join(phrase)
+
+
+def mixed(items, spans, em):
+    for (a, kind), (b, k) in combinations(sorted(items, key=lambda v: v[0].y0), 2):
+        if kind == k or not -1 <= b.y0 - a.y1 <= 3 * 1.23 * em:
+            continue
+        l, r = max(a.x0, b.x0), min(a.x1, b.x1)
+        if r - l <= 0.5 * min(a.width, b.width):
+            continue
+        if not any(a.y1 < s["y"] < b.y0 and l < cx(s["bbox"]) < r for s in spans):
+            return True
+    return False
+
+
+def caption_rows(ss, cap, em, others):
+    # Lines with mathematical symbols may be separate PDF blocks.
+    seed = [s for s in ss if inside(s, cap) and 0.6 * em <= s["em"] <= 1.25 * em]
+    if not seed:
+        return []
+    size = median(s["em"] for s in seed for _ in range(min(len(s["text"]), 150)))
+    pool = [
+        s
+        for s in ss
+        if cap.x0 - 0.5 * em <= s["bbox"][0]
+        and s["bbox"][2] <= cap.x1 + 0.65 * em
+        and cap.y0 <= cy(s["bbox"]) <= cap.y1 + 20 * em
+        and 0.8 * size <= s["em"] <= 1.22 * size
+        and s["direction"][0] > 0.98
+    ]
+    rows = []
+    for row in bands(pool, 0.2 * size):
+        box = envelope(s["bbox"] for s in row)
+        if box.width <= 1.1 * size and sum(len(s["text"]) for s in row) < 2:
+            continue
+        if rows:
+            dy = row[0]["y"] - rows[-1][0]["y"]
+            if not 0.74 * size <= dy <= 1.7 * size:
+                break
+            if cy(box) > cap.y1:
+                if (
+                    size > 0.975 * em
+                    or not 0.84 * size <= dy <= 1.5 * size
+                    or abs(median(s["em"] for s in row) - size) > 0.085 * size
+                ):
+                    break
+                if (
+                    abs(box.x0 - cap.x0) > 1.22 * em
+                    or envelope(s["bbox"] for s in rows[-1]).width < 0.61 * cap.width
+                ):
+                    break
+                if any(box.intersects(c.bbox) for c in others):
+                    break
+                ordered = sorted(row, key=lambda s: s["bbox"][0])
+                if any(v["bbox"][0] - u["bbox"][2] > 2.1 * size for u, v in pairwise(ordered)):
+                    break
+        rows.append(row)
+    if (
+        not rows
+        or abs(envelope(s["bbox"] for s in rows[0]).y0 - cap.y0) > 0.8 * size
+        or envelope(s["bbox"] for s in rows[-1]).y1 < cap.y1 - 0.95 * size
+    ):
+        return []
+    return rows
+
+
+def measure(p):
+    samples = defaultdict(list)
+    caps = [c for c in p.captions if c.zone == "main_core" and c.kind in ("figure", "table")]
+    page_ids = defaultdict(list)
+    for kind, objects in (("figure", p.figure_regions), ("table", p.tables)):
+        for obj in objects:
+            if obj.zone == "main_core":
+                page_ids[obj.page].append((obj, kind))
+    reach = []
+    wide_pages = set()
+    extra = []
+    runs = {}
+    missing = set()
+    mix = []
+    with pm.open(p.path) as doc:
+        cols = columns(p, doc)
+        if not cols:
+            return {}, {}, []
+        width = median(c.width for c in cols)
+        em = p.body_size
+        for i in range(1, p.main_core_end_page + 1):
+            page = doc[i - 1]
+            ss = list(text(page, directions=True))
+            raw = page.get_links()
+            items = []
+            paths = list(painted(page.get_drawings(extended=True))) if page_ids[i] else []
+            lines = list(rules(paths))
+            here = [c for c in caps if c.page == i]
+            if {(c.num, c.kind) for c in here} != {(o.caption_num, k) for o, k in page_ids[i]}:
+                missing.add(i)
+            for obj, kind in page_ids[i]:
+                choices = [c for c in here if c.num == obj.caption_num and c.kind == kind]
+                b = pm.Rect(obj.bbox) & page.rect
+                if len(choices) > 1:
+                    choices = [min(choices, key=lambda c: max(0, c.bbox[1] - b.y1, b.y0 - c.bbox[3]))]
+                if b.is_empty or not choices:
+                    missing.add(i)
+                    continue
+                cap = pm.Rect(choices[0].bbox)
+                spans = [s for s in ss if inside(s, b)]
+                loc = f"{kind.title()} {obj.caption_num} p.{i}"
+                items.append((b | cap, kind))
+                full = wide(b, cap, cols)
+                if full and 2 <= i <= 7:
+                    wide_pages.add(i)
+                if kind == "table":
+                    if full and spans:
+                        fill = band_fill(page, b, cols[0].x0, cols[-1].x1)
+                        if fill is not None:
+                            samples["TB.narrow_fill"].append((fill, loc))
+                    seam = optical(page, b, spans, lines)
+                    if seam is not None:
+                        samples["seam.optical"].append((seam, loc))
+                    continue
+                for other in here:
+                    if other not in choices and b.intersects(other.bbox) and other.bbox[3] < cy(b):
+                        b.y0 = max(b.y0, other.bbox[3])
+                if len(cols) == 2 and not full:
+                    col = cols[int(cx(cap) > page.rect.width / 2)]
+                    b.x0 = max(b.x0, col.x0 - 4)
+                    b.x1 = min(b.x1, col.x1 + 4)
+                if b.is_empty:
+                    continue
+                rows = caption_rows(ss, cap, em, [c for c in here if c not in choices])
+                if rows:
+                    length = sum(envelope(s["bbox"] for s in row).width for row in rows)
+                    reach.append((length / width, loc, obj.caption_num))
+                    cap = envelope(s["bbox"] for row in rows for s in row)
+                pix = page.get_pixmap(matrix=pm.Matrix(4, 4), clip=b, annots=False)
+                rgb = np.frombuffer(pix.samples_mv, np.uint8).reshape(pix.height, pix.width, 3)
+                # Measure the actual ink height inside the column, excluding
+                # blank parser padding above and below the figure.
+                x0 = max(0, int(4 * cols[0].x0) - pix.x)
+                x1 = int(4 * cols[-1].x1) - pix.x
+                ink = np.flatnonzero((rgb[:, x0:x1].min(axis=2) < 225).sum(axis=1) >= 2)
+                if rows and len(ink) > 0 and ink[-1] - ink[0] > 4 * em:
+                    samples["cap.figure_height"].append((4 * cap.height / (ink[-1] - ink[0] + 1), loc))
+                sw = palette(rgb, 4, with_rgb=True)
+                if sw:
+                    samples["sw.pale_steps"].append((steps(sw), loc))
+                if any(abs(s["direction"][1]) > 0.995 for s in spans):
+                    scales = {}
+                    selected = [
+                        d
+                        for d in paths
+                        if (r := d.get("scissor") if d["type"] == "clip" else d.get("rect")) is not None
+                        and b.x0 <= cx(r) <= b.x1
+                        and b.y0 <= cy(r) <= b.y1
+                    ]
+                    frames = [
+                        r
+                        for r, _, _ in native(b, selected, spans, scales_out=scales)
+                        if supported(rgb, (pix.x, pix.y), 4, r)
+                    ]
+                    for gap, own, j in rails(page, frames, scales, spans):
+                        samples["rail.foreign"].append(
+                            (
+                                gap,
+                                f"{loc} · panel {j} from left · {gap:.2f} pt to neighbor vs {own:.2f} pt to ticks",
+                            )
+                        )
+            masks = [b for b, _ in items] + [pm.Rect(c.bbox) for c in here]
+            runs[i] = signatures(ss, cols, masks)
+            visible = [s for s in ss if not any(inside(s, m) for m in masks)]
+            extra.extend(links(page, visible, cols, masks, em, raw))
+            if i <= 8:
+                mix.append(mixed(items, visible, em))
+            body = " ".join(
+                re.sub(r"\W", "", q.text)
+                for q in p.paragraphs
+                if q.zone == "main_core" and q.page_start <= i <= q.page_end
+            )
+            for col in cols:
+                for share, phrase in emphasis(visible, col, em, body, raw):
+                    samples["inline.weight"].append((share, f"p.{i} · {phrase}"))
+        result = collisions(doc, runs)
+        if result:
+            samples["review.collision"].append(result)
+    if extra:
+        bad = [s for s in extra if s]
+        samples["route.third"].append(
+            (len(bad), f"{len(bad)}/{len(extra)} wraps · " + (", ".join(bad) or "No extra regions"))
+        )
+    if (
+        len(reach) >= 2
+        and len(reach) == sum(c.kind == "figure" for c in caps)
+        and {str(t[2]) for t in reach} == set(map(str, range(1, len(reach) + 1)))
+    ):
+        widths = [v for v, _, _ in reach]
+        if min(widths) > 0:
+            samples["fit.f_scatter"].append(
+                (np.std(widths) / np.mean(widths), ", ".join(f"{loc} {v:.2f} columns" for v, loc, _ in reach))
+            )
+            samples["fit.f_short"].extend((v, loc) for v, loc, _ in reach)
+    if len(cols) == 2 and p.main_core_end_page >= 7 and not missing.intersection(range(2, 8)):
+        samples["seq.wide"].append(
+            (len(wide_pages), ", ".join(f"p.{i}" for i in sorted(wide_pages)) or "No wide floats on pp.2–7")
+        )
+    if mix and not missing.intersection(range(1, 9)) and {c.kind for c in caps} == {"figure", "table"}:
+        longest = max((len(list(g)) for hit, g in groupby(mix) if hit), default=0)
+        samples["place.mix_run"].append(
+            (
+                longest,
+                ", ".join(f"p.{i}" for i, hit in enumerate(mix, 1) if hit) or "No adjacent figure and table",
+            )
+        )
+    values, where = {}, {}
+    for k, obs in samples.items():
+        val, site = (min if k in {"TB.narrow_fill", "rail.foreign", "fit.f_short"} else max)(obs)
+        if k in ("TB.narrow_fill", "rail.foreign"):
+            site = ", ".join(s + (f" {v:.2%}" if k == "TB.narrow_fill" else "") for v, s in sorted(obs))
+        values[k] = round(float(val), 7)
+        where[k] = site
+    return values, where, []
+
+
+LOW = {"TB.narrow_fill", "rail.foreign", "inline.weight", "fit.f_scatter", "cap.figure_height", "fit.f_short"}
