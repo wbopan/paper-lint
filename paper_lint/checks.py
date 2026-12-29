@@ -390,7 +390,7 @@ def fixed_checks(result, paper):
             ("" if msg == first or key.startswith(("LA.", "L.", "S.2", "FG.5")) else msg + " ") + loc
             for msg, locs in seen.items() for loc in dict.fromkeys(locs)
         ]
-        where = " · ".join(locations[:4])
+        where = " · ".join(locations if key == "LA.1a" else locations[:4])
         title = (
             category
             if key.startswith("review.") or key[-1].isdigit()
@@ -466,6 +466,11 @@ def collect(result, paper, refs, venue, tex=None):
     if ts["status"] == "OK":
         checks.extend(writing_checks(paper, ts, tex))
         if paper.parse_integrity_ok:
+            from .reading import reading_checks
+            from .referents import referent_checks
+
+            checks.extend(reading_checks(paper, ts["slice"], result["paper"]["sha256"]))
+            checks.extend(referent_checks(paper))
             checks.extend(extra_checks(paper, result, "density"))
         values, evidence = measure_sections(paper, tex)
         result["raw_metrics"]["sections"] = values
@@ -476,8 +481,10 @@ def collect(result, paper, refs, venue, tex=None):
         checks.extend(section_checks(values, evidence, refs[ts["slice"]]))
         checks.extend(framing_checks(paper, refs["local"]["table_performance"]))
     if paper.parse_integrity_ok and "figure" in result["pillars_enabled"]:
+        from .craft import craft_checks
         from .table_layout import measure_tables
 
+        checks.extend(craft_checks(paper))
         checks.extend(visual_checks(paper))
         from .visual_checks import checks as printed_checks
 

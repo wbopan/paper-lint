@@ -17,6 +17,12 @@ def tails(p):
     return bool(p.n_lines > 1 and TAIL.fullmatch(p.last_line_text.strip())), count
 
 
+def short_tail(p):
+    cite, continuation = tails(p)
+    return (p.zone == "main_core" and p.n_lines >= 3 and 1 <= p.last_line_words <= 2
+            and not cite and continuation != 1)
+
+
 def first_mentions(body):
     mentions = {}
     previous = None

@@ -552,14 +552,19 @@ def run_zlab_checks(
             search=bt["quote"], location=f"p.{bt['page']} col {bt['col']}",
             source_loc=_loc_q(bt["quote"].replace(" / ", "")),
         )
-    from ..layout import tails
-    main_tight_widows = [p for p in parsed.paragraphs if p.zone == "main_core" and p.n_lines >= 3
-                         and not any(tails(p)) and 1 <= p.last_line_words <= 2]
-    for w in main_tight_widows:
+    from ..layout import short_tail, tails
+    paragraph_numbers = collections.Counter()
+    for w in parsed.paragraphs:
+        if w.zone != "main_core":
+            continue
+        paragraph_numbers[w.page_end, w.section] += 1
+        if not short_tail(w):
+            continue
+        number = paragraph_numbers[w.page_end, w.section]
         _add(
             findings, "LA.1a", "Layout", "WARN",
             f"Dangling {w.last_line_words}-word paragraph tail ('{w.last_line_text}'); tighten or expand 1-2 words to remove the orphan tail.",
-            search=w.last_line_text or w.text[-60:], location=f"p.{w.page_end} ({w.section})",
+            search=w.last_line_text or w.text[-60:], location=f"p.{w.page_end} ({w.section}) ¶{number}",
             source_loc=_loc_q(w.text[-80:]),
         )
     widow_paras = [p for p in parsed.paragraphs if p.zone == "main_core" and p.is_widow_para and not any(tails(p))]

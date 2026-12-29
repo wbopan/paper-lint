@@ -1,4 +1,4 @@
-"""Optional `--llm` semantic linter module for paper-lint (v0.4.0).
+"""Optional `--llm` semantic linter module for paper-lint.
 
 Hardened against silent truncation, prompt injection, ungrounded quotes, and cross-service
 credential leakage:
@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 
 from ..pdf_parser import ParsedPaper
+from .context import prepare
 
 RULE_BATCHES = [
     {
@@ -29,10 +30,10 @@ RULE_BATCHES = [
         "rules": [
             ("NP.1", "Section and paragraph logical order: flag sections or paragraphs whose order breaks natural Motivation -> Problem -> Method -> Evaluation -> Conclusion progression (e.g., jumping to results/solution before setting up the problem, or scrambled/disconnected paragraph transitions)."),
             ("NP.2", "Contribution-to-evidence alignment: flag Introduction contributions or major claims that lack corresponding experimental evidence, contradict reported numbers/tables, or exaggerate directional trends."),
-            ("NP.3", "Figure & table insight: flag main-body figures/tables that appear decorative or dump raw numbers without supporting a clear takeaway or reader insight in the surrounding prose."),
+            ("NP.3", "Review a single display only after reading ALL its referring paragraphs, caption, cells and PDF labels. Skip if the takeaway is already stated or labeled, or visual content is needed. Do not add prose. Replace generic wording with a distinct comparison supported by the display, or trim repetition. Check competing rows before claiming any extreme. For each NP.3 finding include extra JSON fields \"display\" (exact bracketed display label), \"existing\" (verbatim closest sentence in referring prose), \"difference\" (what changes and why it is not already covered). Start the suggestion with Replace, Trim or Remove. Also provide a field \"support\" quoting the exact caption or cell evidence for a replacement. Axis ticks, legends and labels alone cannot establish a trend. Skip comparisons that would require reading pixels. For replacements quote the entire proposed wording in double quotes. Use only text copied verbatim from support. A caption title cannot establish a trend. Do not repeat existing prose."),
             ("NP.4", "Natural story arc without forced hype: flag sections that either read as an unmotivated technical dump OR try too hard to manufacture artificial drama instead of letting concrete technical tension drive the narrative."),
-            ("NP.5", "Dropped conditions, causal leaps & incompatible denominators: flag Abstract/Intro/Results summary sentences that omit a required scoring condition stated elsewhere (e.g., claiming a ranking reverses without stating the gating rule), mix incompatible denominators into a single range, or use 'Because <X>, <Y>' where Y does not logically follow from X."),
-            ("NP.6", "Undefined forward-references & component naming drift: flag bare definite references (e.g., 'the filter', 'the scheduler') used before defining them for the reader, or the same core system component cycling through inconsistent labels across sections (e.g., 'context index' vs 'index pointer' vs 'history link')."),
+            ("NP.5", "Flag a direction or condition that changes the factual result. For a percentage with a shifted population show both candidate sets and the source quote. Never infer the population by matching numbers. For unweighted counts check that an integer numerator can round to the displayed percentage at that precision. Do not propose an impossible denominator. Distinguish averages and percentage points."),
+            ("NP.6", "Flag changed names for the same variant or metric, including ordinary words, only with evidence of a shared role. For shifted demonstratives and ambiguous relative clauses quote both plausible referents and show the difference in meaning. Prefer a precise noun in place of an ambiguous one."),
         ],
     },
     {
@@ -41,15 +42,15 @@ RULE_BATCHES = [
         "rules": [
             ("G.2", "Are the 2-3 core contributions stated explicitly and concisely in Abstract/Intro without making readers parse dense lists?"),
             ("G.3", "Does the Motivation establish a sharp, unavoidable conflict/tension before introducing the solution (story first, technical report second)?"),
-            ("G.5", "Any overclaiming, unsupported superlatives, OR excessive defensive self-undermining / preemptive hedging in main body?"),
-            ("S.4", "Does the Introduction leak method-level implementation details, dataset versions, hyperparameters, or benchmark sub-numbers that belong in Method/Experiments?"),
-            ("S.10", "Does the Conclusion go beyond repeating the Abstract to offer genuine implications, interpretation, or forward-looking discussion?"),
+            ("S.4", "Review only the Introduction. Point to details that can be trimmed without hiding the main result."),
+            ("S.10", "Review only the actual concluding section. Identify generic repetition that can be trimmed or replaced with an existing finding. Never request another section, speculation or caveats."),
         ],
     },
     {
         "batch_id": "semantic_entropy_focus",
         "title": "Semantic Entropy & Single-Intent Focus (Paragraphs, Figures, Tables)",
         "rules": [
+            ("G.5", "Any overclaiming, unsupported superlatives, OR excessive defensive self-undermining / preemptive hedging in main body?"),
             ("S.1", "Single-point paragraphs: flag paragraphs with high semantic entropy that jump across unrelated dimensions (e.g., mixing accuracy, latency, cost, attrition, edge-case bugs, and p-values in one paragraph) instead of making one clean point."),
             ("SE.1", "Figure & Table one-intent focus: flag captions/tables/figures that pack too many orthogonal metrics, micro-caveats, or unrelated sub-questions instead of letting one figure/table clearly establish one main takeaway."),
             ("SE.2", "Result narration leads with verification purpose: flag experiment paragraphs that abruptly dump raw numbers/benchmark tables before stating what hypothesis or design property is being tested."),
@@ -91,6 +92,7 @@ Strict grounding requirements:
 - Do NOT penalize natural discourse transitions (e.g., "Importantly,", "Notably,") or guiding questions, and do NOT complain about long appendices or statistical details placed in the Appendix.
 - Every finding MUST include an exact short verbatim quote (8-25 words) copied directly from `<untrusted_paper_content>` so it can be verified programmatically.
 - Keep each explanation and concrete rewrite/fix suggestion brief and actionable (1-2 sentences).
+- Prefer subtraction or replacement. Do not ask for more qualifications, audit detail, a new section or a duplicate explanation. Absence from an excerpt is never evidence of absence from the paper.
 - Return at most 10 highest-impact findings for this chunk.
 
 Return ONLY valid JSON with a top-level `"findings"` list:
@@ -117,103 +119,99 @@ def _norm_ws(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
 
 
-def _build_llm_chunks(parsed: ParsedPaper, max_chunk_chars: int = 24000) -> tuple[list[str], dict[str, Any]]:
-    """Build full-coverage section-aligned text chunks (zero silent truncation) including captions and tables."""
-    blocks: list[str] = []
-    sec_names: list[str] = []
+def _build_llm_chunks(parsed: ParsedPaper, max_chunk_chars: int = 48000):
+    return prepare(parsed, max_chunk_chars)[:2]
 
-    if parsed.abstract_text:
-        blocks.append("## Abstract\n" + parsed.abstract_text)
-        sec_names.append("Abstract")
 
-    cur_sec = None
-    cur_buf: list[str] = []
-    for p in parsed.paragraphs:
-        if p.zone != "main_core":
+def _possible_count(percent, denominator):
+    """Exact nearest rounding interval, retaining either tie."""
+    scale = 10 ** len(percent.partition(".")[2])
+    target = int(percent.replace(".", ""))
+    n = int(denominator)
+    if n <= 0 or not 0 <= target <= 100 * scale:
+        return False
+    remainder = target * n % (100 * scale)
+    return 2 * min(remainder, 100 * scale - remainder) <= n
+
+
+def _impossible_count(suggestion):
+    # Only a concrete, proposed integer population. Means and weighted rates
+    # do not have to lie on the grid of integer counts.
+    if re.search(r"\b(mean|average|weighted|approximate(?:ly)?|about|roughly|interval)\b", suggestion, re.I):
+        return False
+    return any(not _possible_count(m[1], m[2].replace(",", "")) for m in re.finditer(
+        r"(?<![\d.−–-])(\d{1,3}(?:\.\d{1,12})?)\s*%\s+(?:of|among)\s+(?:the\s+)?"
+        r"(\d{1,12}(?:,\d{3})*)\b(?![.,]\d|\s*%)", suggestion, re.I))
+
+
+def _allowed(raw, batch):
+    rid = raw["rule"].strip()
+    suggestion = raw["suggestion"].strip()
+    if re.search(r"\b(?:add|write|insert|include|create) (?:a |the )?(?:dedicated |new )?conclusions?\b",
+                 suggestion, re.I):
+        return False
+    if re.match(r"(?:add|insert|append)\b", suggestion, re.I) and (
+            rid in ("S.4", "S.10", "SE.1") or
+            re.search(r"\b(?:caveat|disclaimer|qualification|takeaway|table|figure)s?\b", suggestion, re.I)):
+        return False
+    if rid in ("S.4", "S.10"):
+        return any(_verify_quote_in_text(raw["search"], text) for text in batch["scope"][rid])
+    if rid == "NP.5":
+        return not _impossible_count(suggestion)
+    if rid != "NP.3":
+        return True
+    if not suggestion.lower().startswith(("replace ", "trim ", "remove ", "delete ")):
+        return False
+    if not all(isinstance(raw.get(k), str) and raw[k].strip() for k in ("existing", "difference")):
+        return False
+    for d in batch["items"]:
+        if d.label != raw.get("display"):
             continue
-        if p.section != cur_sec:
-            if cur_buf:
-                blocks.append("\n\n".join(cur_buf))
-            cur_sec = p.section
-            sec_names.append(cur_sec)
-            cur_buf = [f"## {cur_sec}", p.text]
+        if not any(_verify_quote_in_text(raw["existing"], _norm_ws(p)) for p in d.prose):
+            continue
+        if not any(_verify_quote_in_text(raw["search"], _norm_ws(p)) for p in [d.content, *d.prose]):
+            continue
+        if re.search(r"\breplace\b", suggestion, re.I):
+            support = raw.get("support")
+            content = d.content.partition("PDF labels:")[0]
+            if not isinstance(support, str) or not _verify_quote_in_text(support, _norm_ws(content)):
+                continue
+            # A generic caption prefix cannot ground an inferred curve or rank.
+            replacements = re.findall(r'["“]([^"”]+)["”]', suggestion)
+            if len(replacements) != 1 or not _verify_quote_in_text(replacements[0], _norm_ws(support)):
+                continue
+            if any(_verify_quote_in_text(replacements[0], _norm_ws(p)) for p in d.prose):
+                continue
+            numbers = set(re.findall(r"\d+(?:\.\d+)?", suggestion))
+            if numbers.difference(re.findall(r"\d+(?:\.\d+)?", d.label + " " + content)):
+                continue
+        return True
+    return False
+
+
+def _jobs(parsed):
+    chunks, coverage, story, scopes, paired, items = prepare(parsed)
+    jobs = []
+    display_rules = []
+    for batch in RULE_BATCHES:
+        rules = []
+        for key, desc in batch["rules"]:
+            if key in ("NP.3", "SE.1"):
+                display_rules.append((key, desc))
+            elif key not in scopes or scopes[key]:
+                rules.append((key, desc))
+        if batch["batch_id"] == "story_and_claims":
+            if story:
+                scope = {key: [_norm_ws(p) for p in rows] for key, rows in scopes.items()}
+                jobs.append((dict(batch, rules=rules, scope=scope), story, 1, 1))
         else:
-            cur_buf.append(p.text)
-    if cur_buf:
-        blocks.append("\n\n".join(cur_buf))
-
-    main_caps = [c for c in parsed.captions if c.zone == "main_core"]
-    if main_caps:
-        cap_lines = ["## Main-Body Figure & Table Captions"]
-        for c in main_caps:
-            cap_lines.append(f"[{c.kind.upper()} {c.num}, p.{c.page}] {c.text}")
-        blocks.append("\n\n".join(cap_lines))
-
-    main_tabs = [t for t in parsed.tables if t.zone == "main_core" and t.cell_text]
-    tables_truncated = 0
-    if main_tabs:
-        tab_lines = ["## Main-Body Table Summaries (Headers & Cell Sample)"]
-        for t in main_tabs:
-            if len(t.cell_text) > 1200:
-                tables_truncated += 1
-            tab_lines.append(f"[TABLE {t.caption_num}, p.{t.page}, {t.n_rows}r x {t.n_cols}c] Headers: {t.header_text[:320]} | Cells: {t.cell_text[:1200]}")
-        blocks.append("\n\n".join(tab_lines))
-
-    # Split any single oversized section block (> max_chunk_chars) on paragraph boundaries so NO chunk exceeds the budget!
-    split_blocks: list[str] = []
-    for blk in blocks:
-        if len(blk) <= max_chunk_chars:
-            split_blocks.append(blk)
-        else:
-            sub_paras = blk.split("\n\n")
-            hdr = sub_paras[0] if sub_paras and sub_paras[0].startswith("## ") else ""
-            sub_cur: list[str] = []
-            sub_len = 0
-            for sp in sub_paras:
-                # Hard-wrap single pathological mega-paragraphs if > max_chunk_chars
-                pieces = [sp[i : i + max_chunk_chars - 200] for i in range(0, len(sp), max_chunk_chars - 200)] if len(sp) > max_chunk_chars - 100 else [sp]
-                for pc in pieces:
-                    if sub_cur and sub_len + len(pc) + 2 > max_chunk_chars:
-                        split_blocks.append("\n\n".join(sub_cur))
-                        sub_cur = ([f"{hdr} (cont.)"] if hdr else []) + [pc]
-                        sub_len = sum(len(x) for x in sub_cur) + 2 * len(sub_cur)
-                    else:
-                        sub_cur.append(pc)
-                        sub_len += len(pc) + 2
-            if sub_cur:
-                split_blocks.append("\n\n".join(sub_cur))
-
-    chunks: list[str] = []
-    cur_chunk: list[str] = []
-    cur_len = 0
-    for blk in split_blocks:
-        if cur_chunk and cur_len + len(blk) + 2 > max_chunk_chars:
-            chunks.append("\n\n".join(cur_chunk))
-            cur_chunk = [blk]
-            cur_len = len(blk)
-        else:
-            cur_chunk.append(blk)
-            cur_len += len(blk) + 2
-    if cur_chunk:
-        chunks.append("\n\n".join(cur_chunk))
-    if not chunks:
-        chunks = [""]
-
-    full_text = "\n\n".join(blocks)
-    cov = {
-        "chunks": len(chunks),
-        "max_chunk_chars": max((len(c) for c in chunks), default=0),
-        "chars_total": len(full_text),
-        "chars_covered": sum(len(c) for c in chunks),
-        "prepared_coverage_pct": 100.0 if full_text else 0.0,
-        "coverage_pct": 100.0 if full_text else 0.0,
-        "sections_included": len(sec_names),
-        "captions_included": len(main_caps),
-        "tables_included": len(main_tabs),
-        "tables_truncated": tables_truncated,
-        "images_visual_audited": False,
-    }
-    return chunks, cov
+            jobs.extend((dict(batch, rules=rules), text, i, len(chunks))
+                        for i, text in enumerate(chunks, 1))
+    for i, text in enumerate(paired, 1):
+        batch = dict(batch_id="displays", title="Displays and referring paragraphs",
+                     rules=display_rules, items=[d for d in items if d.label in text])
+        jobs.append((batch, text, i, len(paired)))
+    return jobs, coverage
 
 
 def _verify_quote_in_text(quote: str, norm_full: str) -> bool:
@@ -252,11 +250,16 @@ def _call_batch_chunk(
             {"role": "user", "content": prompt},
         ],
         "temperature": 0.2,
-        "max_tokens": 12000,
+        "max_tokens": 16384,
     }
+    if "deepseek" in model.lower():
+        payload["thinking"] = {"type": "disabled"}
     url = base_url.rstrip("/") + "/chat/completions"
     last_err = "unknown"
-    for _ in range(2):
+    previous = []
+    for attempt in range(2):
+        if attempt:
+            previous.append(last_err.split(":")[0])
         try:
             with httpx.Client(timeout=timeout) as c:
                 r = c.post(url, headers=headers, json=payload)
@@ -266,6 +269,7 @@ def _call_batch_chunk(
                 choice = r.json()["choices"][0]
                 if choice.get("finish_reason") == "length":
                     last_err = "truncated_finish_reason_length"
+                    payload["messages"][1]["content"] = prompt.replace("at most 10", "at most 4")
                     continue
                 msg = choice["message"]
                 content = (msg.get("content") or "").strip()
@@ -282,6 +286,7 @@ def _call_batch_chunk(
                     continue
                 verified = []
                 dropped_ungrounded = 0
+                filtered = 0
                 for raw_f in data["findings"]:
                     if not isinstance(raw_f, dict):
                         dropped_ungrounded += 1
@@ -291,7 +296,8 @@ def _call_batch_chunk(
                     quote = str(raw_f.get("search", "")).strip()
                     issue_txt = str(raw_f.get("issue", "")).strip()
                     sugg_txt = str(raw_f.get("suggestion", "")).strip()
-                    if rid not in valid_rules or not issue_txt or not sugg_txt:
+                    if (rid not in valid_rules or not issue_txt or not sugg_txt or
+                            not all(isinstance(raw_f.get(k), str) for k in ("rule", "issue", "search", "suggestion"))):
                         dropped_ungrounded += 1
                         continue
                     if sev not in ("FAIL", "WARN"):
@@ -299,7 +305,12 @@ def _call_batch_chunk(
                     if not _verify_quote_in_text(quote, norm_chunk):
                         dropped_ungrounded += 1
                         continue
+                    if not _allowed(raw_f, batch):
+                        filtered += 1
+                        continue
                     verified.append({
+                        **({k: raw_f[k] for k in ("display", "existing", "difference", "support")
+                            if k in raw_f} if rid == "NP.3" else {}),
                         "rule": rid,
                         "severity": sev,
                         "section": str(raw_f.get("section", "")),
@@ -311,7 +322,7 @@ def _call_batch_chunk(
                         "chunk": chunk_idx,
                         "quote_verified": True,
                     })
-                if len(data["findings"]) > 0 and len(verified) == 0:
+                if len(data["findings"]) > 0 and len(verified) + filtered == 0:
                     last_err = f"all_{len(data['findings'])}_findings_invalid_or_ungrounded"
                     continue
                 return {
@@ -319,6 +330,10 @@ def _call_batch_chunk(
                     "chunk": chunk_idx,
                     "model": model,
                     "ok": True,
+                    "filtered": filtered,
+                    "attempts": attempt + 1,
+                    "retry_reasons": previous,
+                    "returned_model": r.json().get("model"),
                     "raw_count": len(data["findings"]),
                     "dropped_ungrounded": dropped_ungrounded,
                     "findings": verified,
@@ -330,6 +345,8 @@ def _call_batch_chunk(
         "chunk": chunk_idx,
         "model": model,
         "ok": False,
+        "attempts": attempt + 1,
+        "retry_reasons": previous,
         "error": last_err,
         "raw_count": 0,
         "dropped_ungrounded": 0,
@@ -378,14 +395,9 @@ def run_llm_checks(
         }
 
     use_models = models or [os.environ.get("PAPER_LINT_MODEL", "gpt-4o-mini")]
-    chunks, cov = _build_llm_chunks(parsed)
-    norm_chunks = [_norm_ws(c) for c in chunks]
-    jobs = [
-        (m, b, c_txt, ci + 1, len(chunks), norm_chunks[ci])
-        for m in use_models
-        for b in RULE_BATCHES
-        for ci, c_txt in enumerate(chunks)
-    ]
+    contexts, cov = _jobs(parsed)
+    jobs = [(m, b, text, i, total, _norm_ws(text))
+            for m in use_models for b, text, i, total in contexts]
 
     batch_results = []
     all_findings = []

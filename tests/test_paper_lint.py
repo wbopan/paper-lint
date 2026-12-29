@@ -1356,7 +1356,7 @@ def test_v12_parser_and_cli():
         subprocess.check_output(
             cmd + ["--version"], cwd=ROOT, text=True, timeout=30
         ).strip()
-        == "paper-lint 1.8.1"
+        == "paper-lint 2.0.0"
     )
     with tempfile.TemporaryDirectory() as td:
         path = Path(td) / "sample.pdf"
@@ -1737,7 +1737,7 @@ def test_v13_corpus_and_checks():
             assert_flat(data)
             added = {"SEC.balance","SEC.conclusion","SEC.rw_distinct_cites","SEC.footnotes",
                      "LEX.pre2023_missing","LEX.modern_overused","LEX.abstract_framing",
-                     "SEC.heading_style","FG.full_width_only","TB.multi_theme","TB.layout_density"}
+                     "SEC.heading_style","FG.full_width_only","TB.multi_theme","TB.layout_density","FG.covered"}
             rows = {x["id"]: x for x in data["checks"]}
             from paper_lint.patterns import DESCRIPTIONS
             patterns = DESCRIPTIONS.keys() - {"click.main_leak"}
@@ -1761,6 +1761,9 @@ def test_v13_corpus_and_checks():
             assert all(not rows[k]["blocks_gate"] for k in rows.keys() & extra)
             assert rows["body_nn100"]["evidence_scope"] == "document"
             assert rows["distinct_hyp2"]["evidence_scope"] == "point"
+            assert rows["FG.covered"]["status"] == IMPROVE
+            assert "Fig. 6, p.8" in rows["FG.covered"]["where"]
+            assert "prefix with full-to-graph marker" in rows["FG.covered"]["where"]
             assert len(rows.keys() - extra - added - patterns - RULES.keys()) == 60 and data["summary"]["high"] > 0
             assert all(rows[k]["priority"] == "Mid" and not rows[k]["blocks_gate"] for k in added)
             assert_evidence(rows, data, md.read_text())
