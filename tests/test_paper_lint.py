@@ -2985,7 +2985,64 @@ def test_v18_side_captions():
                 assert all(sub.x0 <= s["bbox"][0] and s["bbox"][2] <= sub.x1+2 for row in rows for s in row)
 
 
+def test_v18_staggered_captions():
+    import pymupdf as pm
+    from paper_lint.visual_checks.printed import measure
+
+    with tempfile.TemporaryDirectory() as td:
+        for left, right in [(80, 80), (80, 165), (165, 80), (80, 120), (120, 80)]:
+            path = Path(td) / f"paired-{left}-{right}.pdf"
+            with pm.open() as doc:
+                intro = doc.new_page(width=600, height=800)
+                intro.insert_text((60, 85), "1 Introduction", fontsize=13)
+                intro.insert_text((60, 110), "We compare training results across several independent runs.", fontsize=10)
+                page = doc.new_page(width=600, height=800)
+                for j, (x, h) in enumerate([(68, left), (289, right)], 1):
+                    page.draw_rect((x, 77, x+184, 77+h), width=.6)
+                    page.draw_line((x, 77+h), (x+184, 77))
+                    for k in range(1, 4):
+                        page.insert_text((x+k*46, 73+h), str(k), fontsize=8)
+                    lines = [f"Figure {j}: Accuracy as training time increases.",
+                             "Values are averaged over all model runs.",
+                             "The trend is consistent across experiments."]
+                    for k, line in enumerate(lines):
+                        page.insert_text((x, 94+h+11*k), line, fontsize=9, fontname="tiro")
+                for i in range(15):
+                    page.insert_text((60, 322+12*i),
+                                     "The results show how the model changes during training on each independent dataset with more examples.",
+                                     fontsize=10, fontname="tiro")
+                doc.save(path)
+            paper = parse_paper_pdf(path)
+            values, where, _ = measure(paper)
+            # The short plot always has 81 pt of ink and three caption lines.
+            assert not paper.is_two_col
+            assert abs(values["cap.figure_height"] - 34/81) < .002
+            if left != right:
+                assert where["cap.figure_height"] == ("Figure 1 p.2" if left < right else "Figure 2 p.2")
+            assert "rail.foreign" not in values
+            if len(paper.figure_regions) == 2:
+                assert values["fit.f_scatter"] < .001
+
+    # A single panel is narrower than its parent figure. Preserve the
+    # boundary between aligned captions instead of cutting between panels.
+    pdf = ROOT / "data/corpus_pdfs/iclr2022_oral_614fae9a.pdf"
+    if pdf.exists():
+        values, where, _ = measure(parse_paper_pdf(pdf))
+        assert values["rail.foreign"] == 3
+        assert "Figure 2 p.8" in where["rail.foreign"]
+        assert "Figure 4 p.9 2.02 columns" in where["fit.f_scatter"]
+
+    # The right caption overlaps the original parser padding, not the
+    # left-column image, which extends from y=65 to y=227.
+    pdf = ROOT / "data/corpus_pdfs/icml2022_oral_nock22a.pdf"
+    if pdf.exists():
+        values, where, _ = measure(parse_paper_pdf(pdf))
+        assert where["cap.figure_height"] == "Figure 3 p.6"
+        assert .30 < values["cap.figure_height"] < .32
+
+
 if __name__ == "__main__":
+    test_v18_staggered_captions()
     test_v18_side_captions()
     test_v18_boundaries()
     test_v18_density_and_calibration()

@@ -347,17 +347,50 @@ def beside(box, cap):
     return (box.x1 <= cap.x0 or cap.x1 <= box.x0) and box.y0 < cap.y1 and box.y1 > cap.y0
 
 
-def figure_box(b, cap, cols, full, others=(), spans=(), em=10, peers=()):
+def above_caption(cap, graphics, em):
+    """Find a substantial graphic ending just above this caption's start."""
+    candidates = (
+        r
+        for r in graphics
+        if r is not None
+        and min(r.width, r.height) >= 3 * em
+        and 0 <= cap.y0 - r.y1 <= 2 * em
+        and (r.x0 - em <= cap.x0 <= r.x1 - em or r.x0 <= cx(cap) <= r.x1)
+    )
+    return max(candidates, key=lambda r: r.get_area(), default=None)
+
+
+def figure_box(b, cap, cols, full, others=(), spans=(), em=10, peers=(), graphics=()):
     """Limit the caption and the graphic to their own horizontal space."""
     b = pm.Rect(b)
     outer = cols[0] | cols[-1]
     slot = pm.Rect(outer)
     if len(cols) == 2 and not full:
         slot = pm.Rect(cols[int(cx(cap) > cx(slot))])
-    # Separate floats in a single text column can share a caption baseline.
+    # Prefer the caption gap: individual panels may be much narrower
+    # than their figure. For staggered captions also check the drawings.
+    shared = len(cols) == 1 or full
+    frame = above_caption(cap, graphics, em) if shared and others else None
     for other in others:
         r = pm.Rect(other.bbox)
-        if beside(r, cap):
+        neighbor = above_caption(r, graphics, em) if frame is not None else None
+        if not beside(r, cap) and neighbor is not None and beside(neighbor, frame):
+            if neighbor.x0 >= frame.x1:
+                slot.x1 = min(slot.x1, (frame.x1 + neighbor.x0) / 2)
+            else:
+                slot.x0 = max(slot.x0, (neighbor.x1 + frame.x0) / 2)
+        elif beside(r, cap) or (
+            shared
+            and (r.x0 >= cap.x1 or cap.x0 >= r.x1)
+            and b.y1 <= cap.y0
+            and any(
+                other.kind == "figure"
+                and other.num == peer.caption_num
+                and peer.bbox[3] <= r.y0
+                and min(peer.bbox[3], b.y1) - max(peer.bbox[1], b.y0) >= 3 * em
+                for peer in peers
+            )
+        ):
             if r.x0 >= cap.x1:
                 slot.x1 = min(slot.x1, (cap.x1 + r.x0) / 2)
             else:
@@ -521,20 +554,25 @@ def measure(p):
                     if seam is not None:
                         samples["seam.optical"].append((seam, loc))
                     continue
-                for other in here:
-                    if other not in choices and b.intersects(other.bbox) and other.bbox[3] < cy(b):
-                        b.y0 = max(b.y0, other.bbox[3])
                 others = [c for c in here if c not in choices]
                 b, slot = figure_box(
-                    b, cap, cols, full, others, ss, em, [v for v, k in page_ids[i] if k == "figure"]
+                    b, cap, cols, full, others, ss, em, [v for v, k in page_ids[i] if k == "figure"], graphics
                 )
+                for other in others:
+                    if b.intersects(other.bbox) and other.bbox[3] < cy(b):
+                        b.y0 = max(b.y0, other.bbox[3])
+                # Neighboring tick labels can inflate the seed rectangle.
+                if slot.x1 < cols[-1].x1 - 1 and cap.x1 > slot.x1 + em:
+                    cap.x1 = slot.x1
                 rows = caption_rows(ss, cap, em, others, slot)
                 if rows:
                     length = sum(envelope(s["bbox"] for s in row).width for row in rows)
                     reach.append((length / width, loc, obj.caption_num))
                     cap = envelope(s["bbox"] for row in rows for s in row)
                     if not beside(b, cap):
-                        side = side_graphic(cap, slot, graphics, em)
+                        side = None
+                        if above_caption(cap, graphics, em) is None:
+                            side = side_graphic(cap, slot, graphics, em)
                         if side is not None:
                             b = side
                         else:
