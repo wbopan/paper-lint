@@ -145,7 +145,7 @@ def signatures(spans, cols, masks):
             continue
         b = pm.Rect(s["bbox"])
         side = -1 if b.x1 < cols[0].x0 else 1 if b.x0 > cols[-1].x1 else 0
-        if not side and (any(b.intersects(m) for m in masks) or not any(c.contains(b) for c in cols)):
+        if not side and (any(b.intersects(m) for m in masks) or not any(c.intersects(b) for c in cols)):
             continue
         runs[s["font"], round(s["size"], 1), s["color"]].append((side, s))
     return runs
@@ -204,18 +204,43 @@ def destination(page, link):
 
 
 def wraps(items, cols, em, step):
-    for j, (a, target, k) in enumerate(items):
-        if k is None or not target or min(a.width, a.height) < 0.55 * em or a.x1 < cols[k].x1 - 0.75 * em:
-            continue
-        for m in range(j + 1, min(j + 3, len(items))):
-            b, other, l = items[m]
-            if target != other:
-                break
-            if k != l or min(b.width, b.height) < 0.55 * em:
+    # PDF annotation order is arbitrary. Pair visible end/start fragments
+    # geometrically and look for a spurious link at the first line's origin
+    # or over the adjacent line-number margin.
+    groups = defaultdict(list)
+    for item in sorted(items, key=lambda r: (tuple(r[0]), str(r[1]), str(r[2]))):
+        if item[1] and not item[0].is_empty:
+            groups[item[1]].append(item)
+    for group in groups.values():
+        for a, _, k in group:
+            if k is None or min(a.width, a.height) < 0.55 * em or a.x1 < cols[k].x1 - 0.75 * em:
                 continue
-            if 0.7 * step < cy(b) - cy(a) < 1.4 * step and abs(b.x0 - cols[k].x0) < 0.65 * em:
-                yield items[j + 1 : m]
-                break
+            col = cols[k]
+            ends = [
+                b
+                for b, _, j in group
+                if j == k
+                and min(b.width, b.height) >= 0.55 * em
+                and 0.7 * step < cy(b) - cy(a) < 1.4 * step
+                and abs(b.x0 - col.x0) < 0.65 * em
+            ]
+            if len(ends) != 1:
+                continue
+            b = ends[0]
+            middle = []
+            for item in group:
+                m = item[0]
+                if m == a or m == b:
+                    continue
+                corner = (
+                    abs(cx(m) - col.x0) < 0.2 * em and abs(m.y1 - a.y1) < 0.2 * em and m.width < 0.55 * em
+                )
+                margin = (m.x1 <= cols[0].x0 if k == 0 else m.x0 >= cols[-1].x1) and min(
+                    abs(cy(m) - cy(r)) for r in (a, b)
+                ) < 0.5 * step
+                if corner or margin:
+                    middle.append(item)
+            yield middle
 
 
 def links(page, spans, cols, masks, em, raw):

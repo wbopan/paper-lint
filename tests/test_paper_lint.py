@@ -2734,6 +2734,12 @@ def test_v18_density_and_calibration():
             page.insert_text((40, 70), sentences.replace("low-cost", "low-\ncost").replace(". We", ".\nWe"))
             page.insert_text((40, 160), "low-cost", render_mode=3)
             page.insert_text((40, 180), "low-cost", fill_opacity=0)
+            page.insert_text((40, 200), "low-cost", color=(1, 1, 1))
+            page.insert_text((40, 230), "low-cost")
+            page.draw_rect(pm.Rect(35, 210, 110, 240), color=None, fill=(1, 1, 1))
+            page.insert_text((40, 800), "low-cost", color=(1, 1, 1))
+            assert density.printed_modifiers(page, SimpleNamespace(body_size=11),
+                                             [pm.Rect(40, 45, 500, 700)]) == {"high-quality"}
             doc.save(path)
         para = SimpleNamespace(zone="main_core", page_start=1, page_end=1, section="Methods", text=sentences)
         paper = SimpleNamespace(path=path, paragraphs=[para], abstract_text="")
@@ -2777,6 +2783,9 @@ def test_v18_printed():
         for l, y, r, t in lines:
             page.draw_line((l, y), (r, y), width=t)
         assert 0 < optical(page, pm.Rect(80, 205, 210, 256), spans, lines) < 1
+        # A stroked zero-height rectangle emits its top and bottom at the same y.
+        table = pm.Rect(80, 205, 210, 256)
+        assert optical(page, table, spans, lines * 2) == optical(page, table, spans, lines)
         left, right = pm.Rect(50, 300, 146, 400), pm.Rect(177, 300, 277, 400)
         page.draw_rect(left)
         page.draw_rect(right)
@@ -2794,6 +2803,10 @@ def test_v18_printed():
     a, m, b = pm.Rect(206, 60, 239, 70), pm.Rect(49, 68, 51, 70), pm.Rect(50, 73, 80, 83)
     items = [(a, "dest", 0), (m, "dest", None), (b, "dest", 0)]
     assert list(wraps(items, cols, 10, 13)) == [[items[1]]]
+    from itertools import permutations
+    unrelated = (pm.Rect(140, 60, 175, 70), "other", 0)
+    for order in permutations([*items, unrelated]):
+        assert list(wraps(order, cols, 10, 13)) == [[items[1]]]
     assert list(wraps(items[::2], cols, 10, 13)) == [[]]
     assert not list(wraps(items[:2] + [(b, "other", 0)], cols, 10, 13))
     assert not list(wraps(items[:2] + [(b, "dest", 1)], cols, 10, 13))
@@ -2812,7 +2825,66 @@ def test_v18_printed():
                                 for i in runs})[0] == 0
 
 
+def test_v18_boundaries():
+    import pymupdf as pm
+    from paper_lint.visual_checks.geometry import columns, text
+    from paper_lint.visual_checks.printed import caption_rows, emphasis, figure_box, measure, wide
+    from paper_lint.visual_checks.proof import collisions, signatures
+
+    cols = [pm.Rect(50, 20, 240, 710), pm.Rect(260, 20, 450, 710)]
+    clipped = pm.Rect(245, 65, 453, 180)
+    cap = pm.Rect(172, 190, 328, 205)
+    region, slot = figure_box(clipped, cap, cols, wide(clipped, cap, cols))
+    assert region.x0 <= 50 and region.x1 >= 450 and slot.width == 400 and clipped.x0 == 245
+    with pm.open() as doc:
+        runs = {}
+        for i in (1, 2):
+            page = doc.new_page()
+            for n in range(10):
+                page.insert_text((20, 80 + 12*n), str(i*100+n), fontsize=8, color=(.75,)*3)
+            page.insert_text((50, 200), "Body", fontsize=10)
+            page.insert_text((45, 200), str(i*100+10), fontsize=8, color=(.75,)*3)
+            runs[i] = signatures(list(text(page)), cols, [])
+        assert collisions(doc, runs)[0] == 2
+
+    def span(x, word, font, y=80):
+        return dict(text=word, font=font, em=10, size=10, y=y, flags=0,
+                    bbox=(x, y-8, x+len(word)*4, y+2))
+    line = [span(50, "We study", "Times"), span(85, "x", "CMMI10"), span(90, "i", "CMMI7", 82)]
+    marked = span(100, "conditional probability", "CMBX10")
+    body = "Westudyxiconditionalprobability"
+    assert list(emphasis([*line, marked], cols[0], 10, body, [])) == [(92/190, marked["text"])]
+    assert not list(emphasis([*line, span(100, ".", "Times-Bold")], cols[0], 10, body, []))
+    assert not list(emphasis([*line, span(100, "XY", "CMBX10")], cols[0], 10, "WestudyxiXY", []))
+
+    # The optional corpus has actual split matrices, superscripts, and a
+    # same-size run-in heading immediately following a five-line caption.
+    for name, page, num, count, ratio in [
+        ("neurips2021_oral_bf4d202d", 4, "1", 8, .69),
+        ("iclr2022_oral_f22889f8", 4, "1", 3, .28),
+        ("icml2023_d0287756b7", 3, "1", 4, .34),
+        ("neurips2022_spotlight_d3bbc74d", 9, "9", 5, .63),
+    ]:
+        pdf = ROOT / f"data/corpus_pdfs/{name}.pdf"
+        if pdf.exists():
+            paper = parse_paper_pdf(pdf, max_pages=20)
+            caps = [c for c in paper.captions if c.page == page]
+            target = next(c for c in caps if c.kind == "figure" and c.num == num)
+            with pm.open(pdf) as doc:
+                spans = list(text(doc[page-1], directions=True))
+                rows = caption_rows(spans, pm.Rect(target.bbox), paper.body_size,
+                                    [c for c in caps if c != target], columns(paper, doc)[0])
+                assert len(rows) == count, name
+            values, where, _ = measure(paper)
+            assert where["cap.figure_height"] == f"Figure {num} p.{page}", name
+            assert abs(values["cap.figure_height"] - ratio) < .025, name
+    pdf = ROOT / "data/corpus_pdfs/neurips2021_spotlight_bc401943.pdf"
+    if pdf.exists():
+        assert "inline.weight" not in measure(parse_paper_pdf(pdf))[0]
+
+
 if __name__ == "__main__":
+    test_v18_boundaries()
     test_v18_density_and_calibration()
     test_v18_printed()
     test_v17_geometry()

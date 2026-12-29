@@ -5,9 +5,10 @@ import unicodedata
 from functools import lru_cache
 from itertools import pairwise
 
+import numpy as np
 import pymupdf as pm
 
-from .visual_checks.geometry import text
+from .visual_checks.geometry import columns, inside, text
 
 HYPHEN = re.compile(r"(?<![\w-])[A-Za-z][a-z]+(?:-[a-z]{2,})+(?![\w-])")
 
@@ -74,16 +75,58 @@ def modifiers(s, printed):
                     yield m[0].lower()
 
 
+def printed_modifiers(page, paper, cols):
+    """Require visible ink throughout a word in the physical body text."""
+    i = page.number + 1
+    masks = [c.bbox for c in getattr(paper, "captions", []) + getattr(paper, "tables", []) if c.page == i]
+    visible = {}
+    for s in text(page):
+        if "-" not in s["text"] or min(s["color"].to_bytes(3, "big")) >= 235:
+            continue
+        if cols and (
+            not 0.8 * paper.body_size <= s["em"] <= 1.22 * paper.body_size
+            or not any(inside(s, c) for c in cols)
+        ):
+            continue
+        if any(inside(s, m) for m in masks):
+            continue
+        for m in HYPHEN.finditer(unicodedata.normalize("NFKC", s["text"])):
+            visible.setdefault(m[0].lower(), []).append(pm.Rect(s["bbox"]))
+    if not visible:
+        return set()
+    confirmed = set()
+    dl = page.get_displaylist(annots=False)
+    for x, y, u, v, word, *_ in page.get_text("words"):
+        if "-" not in word:
+            continue
+        for m in HYPHEN.finditer(unicodedata.normalize("NFKC", word)):
+            name = m[0].lower()
+            if name not in visible or name in confirmed:
+                continue
+            box = pm.Rect(x, y, u, v)
+            center = (box.tl + box.br) * 0.5
+            if not any(c.contains(center) for c in visible[name]):
+                continue
+            if cols and not any(c.contains(center) for c in cols):
+                continue
+            pix = dl.get_pixmap(matrix=pm.Matrix(3, 3), clip=box, colorspace=pm.csGRAY)
+            if pix.width < 3 or not pix.height:
+                continue
+            gray = np.frombuffer(pix.samples_mv, np.uint8).reshape(pix.height, pix.width)
+            if all(
+                np.ptp(tile) > 30 and np.mean(tile < 220) > 0.025 for tile in np.array_split(gray, 3, axis=1)
+            ):
+                confirmed.add(name)
+    return confirmed
+
+
 def measure(paper, known=None):
     paras = [q for q in paper.paragraphs if q.zone == "main_core"]
     printed = {}
     with pm.open(paper.path) as doc:
+        cols = columns(paper, doc) if getattr(paper, "text_frame", None) else []
         for i in range(1, max((q.page_end for q in paras), default=0) + 1):
-            printed[i] = {
-                m[0].lower()
-                for span in text(doc[i - 1])
-                for m in HYPHEN.finditer(unicodedata.normalize("NFKC", span["text"]))
-            }
+            printed[i] = printed_modifiers(doc[i - 1], paper, cols)
 
     vocab = set()
     rows = []

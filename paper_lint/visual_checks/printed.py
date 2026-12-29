@@ -153,6 +153,7 @@ def optical(page, b, ss, lines):
         and abs((l + r) / 2 - cx(b)) <= 0.065 * b.width
         and b.y0 - 4 < y < b.y1 + 4
     )
+    full = list(dict.fromkeys(full))
     if len(full) < 3 or len(rows) < 3:
         return
     y, l, r, t = full[1]
@@ -189,12 +190,13 @@ def optical(page, b, ss, lines):
 def style(s):
     if (
         _MATH_FONT.search(s["font"])
-        or re.search("cmbx|cmbsy|cmssbx|cmti|symbol|stix|msbm", s["font"], re.IGNORECASE)
+        or (re.search("cmbx", s["font"], re.I) and not re.search("[a-z]", s.get("text", "")))
+        or re.search("cmbsy|cmssbx|cmti|symbol|stix|msbm", s["font"], re.IGNORECASE)
         or s["flags"] & 1
     ):
         return 0
     return (
-        int(is_bold_span(s))
+        int(is_bold_span(s) or "cmbx" in s["font"].lower())
         | (s["flags"] & 2)
         | (4 if is_mono_span(s) else 0)
         | (8 if "smallcap" in s["font"].lower() else 0)
@@ -208,7 +210,7 @@ def emphasis(ss, col, em, body, links0):
         ordered = sorted(row, key=lambda s: s["bbox"][0])
         line = "".join(s["text"] for s in ordered)
         norm = re.sub(r"\W", "", line)
-        if len(norm) < 6 or norm not in body or "@" in line:
+        if len(norm) < 6 or "@" in line:
             continue
         if all(is_bold_span(s) for s in row) and re.match(r"^\d", line):
             continue
@@ -226,8 +228,16 @@ def emphasis(ss, col, em, body, links0):
                 skip = j == 0 and bool(kind & 1) and abs(a - col.x0) < 1.5 * em
             last, end = kind, b
             phrase.append(s["text"].strip())
-            if not skip:
-                yield (end - start) / col.width, " ".join(phrase)
+            words = " ".join(phrase)
+            # A math subscript can be on a separate baseline. Match the
+            # actual emphasized words instead of requiring the whole line.
+            token = re.sub(r"\W", "", words)
+            if (
+                not skip
+                and re.search("[A-Za-z]{2,}", words)
+                and (norm in body or (len(token) >= 5 and token in body))
+            ):
+                yield (end - start) / col.width, words
 
 
 def mixed(items, spans, em):
@@ -242,55 +252,125 @@ def mixed(items, spans, em):
     return False
 
 
-def caption_rows(ss, cap, em, others):
-    # Lines with mathematical symbols may be separate PDF blocks.
-    seed = [s for s in ss if inside(s, cap) and 0.6 * em <= s["em"] <= 1.25 * em]
+def caption_rows(ss, cap, em, others, slot=None):
+    """Follow the caption baseline across split math blocks, even at body size."""
+    seed = [s for s in ss if inside(s, cap) and 0.6 * em <= s["em"] <= 1.25 * em and s["direction"][0] > 0.98]
     if not seed:
         return []
     size = median(s["em"] for s in seed for _ in range(min(len(s["text"]), 150)))
+    # A seed may be only the prefix of the first line. Use the physical
+    # column for the remaining words, never a neighboring caption.
+    left = cap.x0 - 0.5 * em
+    right = max(cap.x1, slot.x1 if slot else cap.x1) + 0.65 * em
     pool = [
         s
         for s in ss
-        if cap.x0 - 0.5 * em <= s["bbox"][0]
-        and s["bbox"][2] <= cap.x1 + 0.65 * em
+        if left <= s["bbox"][0]
+        and s["bbox"][2] <= right
         and cap.y0 <= cy(s["bbox"]) <= cap.y1 + 20 * em
         and 0.8 * size <= s["em"] <= 1.22 * size
         and s["direction"][0] > 0.98
     ]
     rows = []
-    for row in bands(pool, 0.2 * size):
+    steps = []
+    for row in bands(pool, 0.22 * size):
+        if not rows and not any(inside(s, cap) and re.search("[A-Za-z]{2}", s["text"]) for s in row):
+            continue
         box = envelope(s["bbox"] for s in row)
-        if box.width <= 1.1 * size and sum(len(s["text"]) for s in row) < 2:
+        # Isolated superscripts, radicals and matrix elements are not lines.
+        if not any(re.search("[a-zA-Z]{2}", s["text"]) for s in row) and box.width < 4 * size:
             continue
         if rows:
-            dy = row[0]["y"] - rows[-1][0]["y"]
-            if not 0.74 * size <= dy <= 1.7 * size:
+            prev = envelope(s["bbox"] for s in rows[-1])
+            dy = median(s["y"] for s in row) - median(s["y"] for s in rows[-1])
+            if dy < 0.72 * size:
+                continue
+            if dy > 1.55 * size:
+                math_gap = any(_MATH_FONT.search(s["font"]) and prev.y0 < s["y"] < box.y1 for s in pool)
+                if not math_gap or dy > 2.05 * size or prev.width < 0.9 * cap.width:
+                    break
+            if abs(median(s["em"] for s in row) - size) > 0.085 * size:
                 break
-            if cy(box) > cap.y1:
-                if (
-                    size > 0.975 * em
-                    or not 0.84 * size <= dy <= 1.5 * size
-                    or abs(median(s["em"] for s in row) - size) > 0.085 * size
-                ):
-                    break
-                if (
-                    abs(box.x0 - cap.x0) > 1.22 * em
-                    or envelope(s["bbox"] for s in rows[-1]).width < 0.61 * cap.width
-                ):
-                    break
-                if any(box.intersects(c.bbox) for c in others):
-                    break
-                ordered = sorted(row, key=lambda s: s["bbox"][0])
-                if any(v["bbox"][0] - u["bbox"][2] > 2.1 * size for u, v in pairwise(ordered)):
-                    break
+            if abs(box.x0 - cap.x0) > 1.22 * em or prev.width < 0.61 * cap.width:
+                break
+            if any(box.intersects(c.bbox) for c in others):
+                break
+            # Inline scripts can bridge a gap between two main-baseline fragments.
+            if any(
+                v["bbox"][0] - u["bbox"][2] > 2.1 * size
+                and not any(
+                    u["bbox"][2] <= cx(t["bbox"]) <= v["bbox"][0] and abs(t["y"] - u["y"]) < 0.7 * size
+                    for t in ss
+                )
+                for u, v in pairwise(row)
+            ):
+                break
+            if (
+                steps
+                and dy > median(steps) + 0.18 * size
+                and (prev.x1 < right - 2 * size or is_bold_span(row[0]))
+            ):
+                break
+            if dy <= 1.5 * size:
+                steps.append(dy)
+        elif abs(box.y0 - cap.y0) > 0.8 * size:
+            return []
         rows.append(row)
-    if (
-        not rows
-        or abs(envelope(s["bbox"] for s in rows[0]).y0 - cap.y0) > 0.8 * size
-        or envelope(s["bbox"] for s in rows[-1]).y1 < cap.y1 - 0.95 * size
-    ):
-        return []
+    if rows:
+        # Tall delimiters may have their own baseline above the caption.
+        first = envelope(s["bbox"] for s in rows[0])
+        for s in pool:
+            if (
+                _MATH_FONT.search(s["font"])
+                and s not in rows[0]
+                and s["bbox"][3] - s["bbox"][1] > 1.6 * size
+                and inside(s, first)
+            ):
+                # Computer Modern extensible delimiters hang below the
+                # origin. The font ascender is empty above that point.
+                if "cmex" in s["font"].lower() and s["y"] < first.y0:
+                    r = pm.Rect(s["bbox"])
+                    r.y0 = max(r.y0, s["y"])
+                    s = dict(s, bbox=tuple(r))
+                rows[0].append(s)
     return rows
+
+
+def figure_box(b, cap, cols, full):
+    """Recover the physical slot if a centered caption cut a wide figure in half."""
+    b = pm.Rect(b)
+    if len(cols) == 1 or full:
+        b.x0, b.x1 = cols[0].x0 - 4, cols[-1].x1 + 4
+        slot = cols[0] | cols[-1]
+    else:
+        slot = cols[int(cx(cap) > cx(cols[0] | cols[-1]))]
+        b.x0 = max(b.x0, slot.x0 - 4)
+        b.x1 = min(b.x1, slot.x1 + 4)
+    return b, slot
+
+
+def ink_height(rgb, pix, cols, ss, box, em):
+    # A parser region can start at a preceding paragraph or equation.
+    # Separate that material at a blank band only with matching text evidence.
+    x0 = max(0, int(4 * cols[0].x0) - pix.x)
+    x1 = int(4 * cols[-1].x1) - pix.x
+    ink = np.flatnonzero((rgb[:, x0:x1].min(axis=2) < 225).sum(axis=1) >= 2)
+    if not len(ink):
+        return
+    start = ink[0]
+    for i in np.flatnonzero(np.diff(ink) > 4 * 1.45 * em):
+        cutoff = (ink[i] + pix.y + 1) / 4
+        if ink[-1] - ink[i + 1] < 4 * em:
+            continue
+        above = [s for s in ss if inside(s, box) and (start + pix.y) / 4 <= cy(s["bbox"]) <= cutoff]
+        math = sum(bool(_MATH_FONT.search(s["font"])) for s in above)
+        prose = sum(
+            len(s["text"]) for s in above if 0.95 * em < s["em"] < 1.15 * em and s["direction"][0] > 0.98
+        )
+        if math >= 3 or prose > 50 or cutoff < cols[0].y0:
+            start = ink[i + 1]
+    if ink[-1] - start > 4 * em:
+        return (ink[-1] - start + 1) / 4
 
 
 def measure(p):
@@ -350,26 +430,27 @@ def measure(p):
                 for other in here:
                     if other not in choices and b.intersects(other.bbox) and other.bbox[3] < cy(b):
                         b.y0 = max(b.y0, other.bbox[3])
-                if len(cols) == 2 and not full:
-                    col = cols[int(cx(cap) > page.rect.width / 2)]
-                    b.x0 = max(b.x0, col.x0 - 4)
-                    b.x1 = min(b.x1, col.x1 + 4)
+                b, slot = figure_box(b, cap, cols, full)
+                b &= page.rect
+                spans = [s for s in ss if inside(s, b)]
                 if b.is_empty:
                     continue
-                rows = caption_rows(ss, cap, em, [c for c in here if c not in choices])
+                rows = caption_rows(ss, cap, em, [c for c in here if c not in choices], slot)
                 if rows:
                     length = sum(envelope(s["bbox"] for s in row).width for row in rows)
                     reach.append((length / width, loc, obj.caption_num))
                     cap = envelope(s["bbox"] for row in rows for s in row)
+                    b.y1 = min(b.y1, cap.y0 - 1)
+                    if b.is_empty:
+                        continue
+                items[-1] = (b | cap, kind)
                 pix = page.get_pixmap(matrix=pm.Matrix(4, 4), clip=b, annots=False)
                 rgb = np.frombuffer(pix.samples_mv, np.uint8).reshape(pix.height, pix.width, 3)
                 # Measure the actual ink height inside the column, excluding
                 # blank parser padding above and below the figure.
-                x0 = max(0, int(4 * cols[0].x0) - pix.x)
-                x1 = int(4 * cols[-1].x1) - pix.x
-                ink = np.flatnonzero((rgb[:, x0:x1].min(axis=2) < 225).sum(axis=1) >= 2)
-                if rows and len(ink) > 0 and ink[-1] - ink[0] > 4 * em:
-                    samples["cap.figure_height"].append((4 * cap.height / (ink[-1] - ink[0] + 1), loc))
+                height = ink_height(rgb, pix, cols, spans, b, em)
+                if rows and height:
+                    samples["cap.figure_height"].append((cap.height / height, loc))
                 sw = palette(rgb, 4, with_rgb=True)
                 if sw:
                     samples["sw.pale_steps"].append((steps(sw), loc))
