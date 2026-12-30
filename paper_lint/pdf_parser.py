@@ -85,6 +85,7 @@ class CleanLine:
     italic_chars: int
     # Spans detail for precise inline bold / mono extraction
     spans: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    in_footnote: bool = False
 
 
 _DOT_ABBR_IGNORE = {
@@ -155,6 +156,18 @@ class Paragraph:
     end_col: int = 0
     line_pages: list[int] = dataclasses.field(default_factory=list)
     line_texts: list[str] = dataclasses.field(default_factory=list)
+    line_widths: list[float] = dataclasses.field(default_factory=list)
+    non_prose_tail: bool = False
+
+
+@dataclasses.dataclass
+class NoteLines:
+    page: int
+    zone: str
+    label: str
+    texts: list[str]
+    widths: list[float]
+    mono_tail: bool
 
 
 @dataclasses.dataclass
@@ -166,6 +179,7 @@ class CaptionItem:
     text: str
     bbox: tuple[float, float, float, float]
     semantic_text: str = ""
+    lines: NoteLines | None = None
 
 
 @dataclasses.dataclass
@@ -247,6 +261,7 @@ class ParsedPaper:
     ref_numbers: set[int] = dataclasses.field(default_factory=set)
     dropped_small_prose_words: int = 0
     text_frame: tuple[float, float] | None = None
+    footnotes: list[NoteLines] = dataclasses.field(default_factory=list)
 
 
 def is_mono_span(span: dict) -> bool:
@@ -653,6 +668,28 @@ def _caption_line(spans):
     return " ".join(parts)
 
 
+def _caption_rows(lines):
+    """Rejoin same-baseline fragments such as links and math within the caption."""
+    rows = []
+    for line in lines:
+        y = max(line, key=lambda s: s["size"])["origin"][1]
+        if rows and abs(rows[-1][0] - y) <= 0.45 * line[0]["size"]:
+            rows[-1][1].extend(line)
+        else:
+            rows.append((y, list(line)))
+    texts, widths = [], []
+    for _, spans in rows:
+        spans.sort(key=lambda s: s["bbox"][0])
+        parts = []
+        for i, span in enumerate(spans):
+            if i and span["bbox"][0] - spans[i - 1]["bbox"][2] > 0.14 * span["size"]:
+                parts.append(" ")
+            parts.append(span["text"])
+        texts.append(_norm_ligatures(" ".join("".join(parts).split())))
+        widths.append(max(s["bbox"][2] for s in spans) - spans[0]["bbox"][0])
+    return texts, widths, all(is_mono_span(s) for s in rows[-1][1])
+
+
 def find_table_and_figure_regions(
     page: pymupdf.Page,
     body_sz: float,
@@ -809,6 +846,9 @@ def find_table_and_figure_regions(
             semantic_text=" ".join(_caption_line(line) for line in bi["span_lines"]),
             text=bi["text"], bbox=(bi["rect"].x0, bi["rect"].y0, bi["rect"].x1, bi["rect"].y1),
         )
+        if kind in ("figure", "table") and len(bi["span_lines"]) >= 3:
+            cap.lines = NoteLines(cap.page, cap.zone, f"{kind.title()} {num} caption",
+                                  *_caption_rows(bi["span_lines"]))
         captions.append(cap)
         exclude_rects.append(bi["rect"])
         if kind == "figure":
@@ -1504,6 +1544,30 @@ def _bottom_gap_lines(lines: list[CleanLine], end_page: int, body_size: float, t
     return round(gap, 1)
 
 
+def _footnotes(lines, body_size, height):
+    """Follow marked, smaller type near the page bottom, within one column."""
+    notes = []
+    current = []
+    for zone, ln in lines:
+        if ln.y0 < 0.55 * height or ln.dom_size > body_size - 0.5:
+            current = []
+            continue
+        marker = re.match(r"^(\d{1,2}|[*†‡§])(?=\s|[A-Za-z])", ln.text)
+        if marker and (ln.spans[0]["size"] < ln.dom_size - 0.5 or
+                       re.match(r"^(?:\d{1,2}|[*†‡§])\s+", ln.text)):
+            current = [ln]
+            notes.append((zone, marker[1], current))
+        elif current:
+            prev = current[-1]
+            if (ln.page == prev.page and ln.col == prev.col and zone == notes[-1][0]
+                    and 0.6 * ln.dom_size < ln.y0 - prev.y0 < 1.8 * ln.dom_size
+                    and abs(ln.dom_size - prev.dom_size) < 0.6):
+                current.append(ln)
+            else:
+                current = []
+    return notes
+
+
 def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj: Any = None) -> ParsedPaper:
     """Parse an academic PDF into clean structured zones, paragraphs, captions, tables, and references."""
     pdf_path = Path(pdf_path)
@@ -1576,6 +1640,7 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
     display_eq_count = 0
     last_eq_pg_col_y: tuple[int, int, float] | None = None
 
+    note_candidates = []
     for ln in all_lines:
         t = ln.text.strip()
         # Abstract start
@@ -1747,6 +1812,7 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
         elif zone == "references":
             ref_lines.append(ln)
         elif zone in ("abstract", "main_core", "post_conclusion", "appendix"):
+            note_candidates.append((zone, ln))
             if not is_display_math_or_noise(ln, body_sz, H):
                 zone_lines[zone].append((current_section, ln))
             elif zone == "main_core":
@@ -1775,6 +1841,10 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
             cap.zone = "appendix"
         else:
             cap.zone = "main_core"
+        if cap.lines:
+            cap.lines.zone = cap.zone
+            if ref_start_page and ref_start_page < cap.page < (app_start_page or n_pages + 1):
+                cap.lines.zone = "references"
     for tab in all_tables:
         if app_start_page and tab.page >= app_start_page:
             tab.zone = "appendix"
@@ -1789,6 +1859,15 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
             fr.zone = "appendix"
         else:
             fr.zone = "main_core"
+
+    footnotes = []
+    for zone, marker, lines in _footnotes(note_candidates, body_sz, H):
+        for line in lines:
+            line.in_footnote = True
+        if len(lines) >= 3:
+            footnotes.append(NoteLines(lines[0].page, zone, f"Footnote {marker}",
+                                       [l.text for l in lines], [l.x1 - l.x0 for l in lines],
+                                       lines[-1].is_mono_all))
 
     # Reconstruct paragraphs per zone
     paragraphs: list[Paragraph] = []
@@ -1959,6 +2038,7 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
 
     return ParsedPaper(
         text_frame=frame,
+        footnotes=footnotes,
         path=str(pdf_path),
         n_pages=n_pages_total,
         page_width=W,
@@ -2214,5 +2294,7 @@ def _group_lines_into_paragraphs(
             end_col=lns[-1].col,
             line_pages=[l.page for l in lns],
             line_texts=[l.text for l in lns],
+            line_widths=[l.x1 - l.x0 for l in lns],
+            non_prose_tail=lns[-1].is_mono_all or lns[-1].in_footnote,
         ))
     return out

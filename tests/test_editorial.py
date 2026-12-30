@@ -17,7 +17,8 @@ def test_tail_exclusions():
     assert short_tail(replace(p, line_pages=[1, 2, 2, 2]))
     assert not short_tail(replace(p, line_pages=[1, 1, 1, 2]))
     assert not short_tail(replace(p, last_line_text="[3, 5]."))
-    assert not short_tail(replace(p, zone="appendix"))
+    assert short_tail(replace(p, zone="appendix"))
+    assert not short_tail(replace(p, zone="references"))
     assert not short_tail(replace(p, last_line_words=3))
 
 
@@ -84,11 +85,24 @@ def test_real_display_and_story_context():
     assert not any("S.10" in dict(batch["rules"]) for batch, *_ in jobs)
 
 
+def test_equation_endings_excluded():
+    path = Path(__file__).resolve().parents[1] / "data/corpus_pdfs/icml2023_bdbabbb258.pdf"
+    if not path.exists():
+        return
+    paper = parse_paper_pdf(path)
+    # The cross-page ending here is an inline formula continued after "=".
+    equation, = [p for p in paper.paragraphs if p.last_line_text == "ln(SAT)."]
+    assert equation.page_end > equation.page_start and not short_tail(equation)
+    assert [p.last_line_text for p in paper.paragraphs if short_tail(p)] == [
+        "this work.", "order bound.", "each regularizer.",
+    ]
+
+
 def test_all_short_lines_reported():
     from paper_lint.checks import fixed_checks
     from paper_lint.zlab_lint.checker import run_zlab_checks
 
-    path = Path(__file__).resolve().parents[1] / "data/corpus_pdfs/icml2023_bdbabbb258.pdf"
+    path = Path(__file__).resolve().parents[1] / "data/corpus_pdfs/acl2023_087b4ccc78.pdf"
     if not path.exists():
         return
     paper = parse_paper_pdf(path)

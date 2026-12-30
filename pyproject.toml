@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "paper-lint"
-version = "2.0.0"
+version = "2.0.1"
 description = "Offline writing, figure and layout checks for ML and NLP papers."
 readme = "README.md"
 license = "MIT"

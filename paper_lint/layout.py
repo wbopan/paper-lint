@@ -17,10 +17,87 @@ def tails(p):
     return bool(p.n_lines > 1 and TAIL.fullmatch(p.last_line_text.strip())), count
 
 
+ZONES = {"main_core": "Main", "abstract": "Abstract", "post_conclusion": "Post-conclusion",
+         "appendix": "Appendix"}
+
+
+def _short(words, widths):
+    if words in (1, 2):
+        return True
+    if words != 3 or len(widths) < 3:
+        return False
+    # Use nearby rendered lines, never the whole page or a nominal column.
+    # A float may narrow just the final few lines.
+    body = min(widths[-2], median(widths[-4:-1]))
+    return 0 < widths[-1] < body / 4
+
+
+def _prose(previous, tail):
+    # Display fragments, table labels and bibliography continuations can
+    # survive paragraph reconstruction. Look for connected prose locally.
+    if not re.search(r"[A-Za-z]{2}", tail) or not re.search(r"""[.!?:]["'”’)]*$""", tail):
+        return False
+    if re.search(r"https?:|www\.|[/@_{}=<>∑∫≤≥≈∈∥|−;]|\w+\(|\w+\.\w{2,}\b|\s+[.:]$", tail, re.I):
+        return False
+    if re.search(r"(?:19|20)\d{2}[a-z]?\)+[.,;:]?$", tail):
+        return False
+    return bool(re.search(r"\b[A-Za-z]{2,}\s+[A-Za-z]{2,}\b", previous))
+
+
+def _eligible(p):
+    previous = p.line_texts[-2] if len(p.line_texts) >= 2 else p.text
+    return (p.zone in ZONES and not p.non_prose_tail and not p.is_list_item
+            and not re.match(r"^(?:[•●▪◦□☐✓✔]|\(?[0-9a-zA-Z]+\)\s|\[\d+\]\s)", p.text)
+            and _prose(previous, p.last_line_text))
+
+
 def short_tail(p):
     cite, continuation = tails(p)
-    return (p.zone == "main_core" and p.n_lines >= 3 and 1 <= p.last_line_words <= 2
-            and not cite and continuation != 1)
+    return (p.n_lines >= 3 and not cite and continuation != 1
+            and _short(p.last_line_words, p.line_widths) and _eligible(p))
+
+
+def _split(lines):
+    if len(lines) < 2:
+        return ""
+    match = re.search(r"[A-Za-z]+[-\u00ad]$", lines[-2])
+    if match and re.match("[a-z]", lines[-1]):
+        return f"{match[0]} / {lines[-1]}"
+    return ""
+
+
+def tail_findings(paper):
+    numbers = Counter()
+    for p in paper.paragraphs:
+        numbers[p.page_end, p.section] += 1
+        split = _split(p.line_texts) if 1 <= p.last_line_words <= 2 else ""
+        short = short_tail(p)
+        if not (short or (split and p.n_lines >= 2 and _eligible(p))):
+            continue
+        zone = ZONES[p.zone]
+        label = zone if zone == p.section else f"{zone} · {p.section}"
+        loc = f"p.{p.page_end} ({label}) ¶{numbers[p.page_end, p.section]}"
+        if short:
+            yield "LA.1a", loc, p.last_line_text, p.text
+        if split:
+            yield "LA.1b", loc, split, p.text
+
+    notes = [c.lines for c in paper.captions if c.lines and c.zone in ZONES]
+    notes.extend(paper.footnotes)
+    for note in notes:
+        if note.zone not in ZONES or note.mono_tail or len(note.texts) < 3:
+            continue
+        last = note.texts[-1]
+        text = " ".join(note.texts)
+        if TAIL.fullmatch(last) or not _prose(note.texts[-2], last):
+            continue
+        words = len(last.split())
+        loc = f"p.{note.page} ({note.label}) · {ZONES[note.zone]}"
+        if _short(words, note.widths):
+            yield "LA.1a", loc, last, text
+        split = _split(note.texts)
+        if split and words <= 2:
+            yield "LA.1b", loc, split, text
 
 
 def first_mentions(body):

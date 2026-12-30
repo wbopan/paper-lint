@@ -1356,7 +1356,7 @@ def test_v12_parser_and_cli():
         subprocess.check_output(
             cmd + ["--version"], cwd=ROOT, text=True, timeout=30
         ).strip()
-        == "paper-lint 2.0.0"
+        == "paper-lint 2.0.1"
     )
     with tempfile.TemporaryDirectory() as td:
         path = Path(td) / "sample.pdf"

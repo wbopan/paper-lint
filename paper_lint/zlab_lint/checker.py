@@ -543,30 +543,14 @@ def run_zlab_checks(
             )
 
     # =========================================================
-    # 4. LAYOUT & MICRO-TYPOGRAPHY (Main body only; Appendix exempt per policy!)
+    # 4. LAYOUT & MICRO-TYPOGRAPHY
     # =========================================================
-    for bt in parsed.hyphen_broken_tails:
-        _add(
-            findings, "LA.1b", "Layout", "WARN",
-            f"Hyphen-broken 1-word paragraph tail on p.{bt['page']}: reword slightly so the last word is not split across lines.",
-            search=bt["quote"], location=f"p.{bt['page']} col {bt['col']}",
-            source_loc=_loc_q(bt["quote"].replace(" / ", "")),
-        )
-    from ..layout import short_tail, tails
-    paragraph_numbers = collections.Counter()
-    for w in parsed.paragraphs:
-        if w.zone != "main_core":
-            continue
-        paragraph_numbers[w.page_end, w.section] += 1
-        if not short_tail(w):
-            continue
-        number = paragraph_numbers[w.page_end, w.section]
-        _add(
-            findings, "LA.1a", "Layout", "WARN",
-            f"Dangling {w.last_line_words}-word paragraph tail ('{w.last_line_text}'); tighten or expand 1-2 words to remove the orphan tail.",
-            search=w.last_line_text or w.text[-60:], location=f"p.{w.page_end} ({w.section}) ¶{number}",
-            source_loc=_loc_q(w.text[-80:]),
-        )
+    from ..layout import tail_findings, tails
+    for rule, loc, quote, text in tail_findings(parsed):
+        message = ("Review the short final line." if rule == "LA.1a"
+                   else "Review the word split across the final two lines.")
+        _add(findings, rule, "Layout", "WARN", message, search=quote, location=loc,
+             source_loc=_loc_q(text[-80:]))
     widow_paras = [p for p in parsed.paragraphs if p.zone == "main_core" and p.is_widow_para and not any(tails(p))]
     for wp in widow_paras:
         _add(

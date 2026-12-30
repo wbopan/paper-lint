@@ -1,4 +1,4 @@
-# paper-lint 2.0.0
+# paper-lint 2.0.1
 
 > Use these diagnostics to improve readability and presentation. Avoid edits made only to change a number, and tell the user when a warning does not fit the paper.
 
@@ -20,7 +20,8 @@ Use `--tex` and `--bib` to select files explicitly. Use `--only writing,zlab`, `
 
 These suggestions have Mid priority and never block `--strict`. A hit is a place to look, not a judgment that the text or artwork is wrong.
 
-* `LA.1a` lists every one- or two-word final line in main paragraphs of at least three lines. An isolated citation or a single line carried over a page break already has a separate check. Paragraph numbers here count paragraphs ending on that page in that section.
+* `LA.1a` lists short endings in the abstract, main text, post-conclusion sections, appendix, figure and table captions, and marked footnotes. For blocks of at least three lines it flags one or two words, or three words strictly below 25% of the local line width. The width estimate uses the smaller of the preceding line and the median of up to three preceding lines. Paragraph numbers count paragraphs ending on that page in that section. Isolated citations and single lines carried over a page break have separate checks.
+* `LA.1b` lists words split onto one- or two-word endings, including two-line prose paragraphs. Captions and footnotes require at least three lines. Both checks are advisory. They look for sentence punctuation and adjacent prose to reduce false positives from equations, tables, lists and code. PDF extraction can miss unpunctuated endings or fragmented captions.
 * `TERM.variant_drift` pairs main and appendix labels using shared contexts or compound table names. `REF.relative` and `REF.denominator` show competing readings side by side. Check both passages before changing a noun or a population. No previous draft is required.
 * `RD.abstract` locates consecutive lists of newly introduced modified nouns. `RD.parallel` compares ordered sentence pairs in the introduction and related work. `RD.preview` locates repeated evaluation previews or a paper-type summary near the end of the introduction. `RD.praise` marks repeated adjective pairs. Keep distinctions that matter. The P90 values describe the selected reference slice and exclude the input by digest. Rebuild the separate reference with `python scripts/build_reading.py path/to/corpus_pdfs` using the 171 manifest PDFs. The shipped table used Python 3.12, PyMuPDF 2.3 and spaCy 3.8.7. Other parser versions can change the extracted text.
 * `FG.legend_swap` compares matched legend entries across plots. `FG.covered` replays drawing operations to verify that a later object hides a marker or label. `FG.border` checks printed glyphs against colored frames. `TB.reflow` suggests alternative breaks for a short last line in a table cell. These checks rely on native PDF objects. Raster artwork, rotated text and complex pages can escape detection.

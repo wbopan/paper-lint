@@ -390,7 +390,7 @@ def fixed_checks(result, paper):
             ("" if msg == first or key.startswith(("LA.", "L.", "S.2", "FG.5")) else msg + " ") + loc
             for msg, locs in seen.items() for loc in dict.fromkeys(locs)
         ]
-        where = " · ".join(locations if key == "LA.1a" else locations[:4])
+        where = " · ".join(locations if key in ("LA.1a", "LA.1b") else locations[:4])
         title = (
             category
             if key.startswith("review.") or key[-1].isdigit()
@@ -399,7 +399,7 @@ def fixed_checks(result, paper):
         title = {
             "S.2": "Paragraph length", "L.1": "Wordy expressions", "L.2": "Promotional wording",
             "L.9": "Acronyms at first use", "L.10": "Abbreviation punctuation",
-            "LA.1a": "Short final lines", "LA.1b": "Hyphenated paragraph endings",
+            "LA.1a": "Short final lines", "LA.1b": "Hyphenated endings",
             "LA.1c": "Single-line spillover", "FG.5": "Text-only pages", "C.3": "Reference count",
             "AP.4": "Cross-references", "C.7": "Bibliography keys", "SUB.1": "Final page usage",
         }.get(key, title)
@@ -409,8 +409,8 @@ def fixed_checks(result, paper):
             "L.2": "Review unsupported claims of novelty or importance",
             "L.9": "Look for a definition next to the first use",
             "L.10": "Check punctuation after abbreviated examples",
-            "LA.1a": "Review paragraph tails of one or two words",
-            "LA.1b": "Review split words at paragraph endings",
+            "LA.1a": "Review final lines of 1–2 words or 3 words below 25% of the local width",
+            "LA.1b": "Review split words on short final lines",
             "LA.1c": "Review an isolated final line on the next page",
             "FG.5": "Review two or more successive text-only pages",
             "FG.contrast": "Rendered contrast ≥4.5:1",
