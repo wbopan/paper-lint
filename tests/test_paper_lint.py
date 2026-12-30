@@ -1735,7 +1735,7 @@ def test_v13_corpus_and_checks():
             subprocess.run(cmd + ["--strict"], cwd=ROOT, check=True, timeout=90)
             data = json.loads(out.read_text())
             assert_flat(data)
-            added = {"SEC.balance","SEC.conclusion","SEC.rw_distinct_cites","SEC.footnotes",
+            added = {"LA.1b", "SEC.balance","SEC.conclusion","SEC.rw_distinct_cites","SEC.footnotes",
                      "LEX.pre2023_missing","LEX.modern_overused","LEX.abstract_framing",
                      "SEC.heading_style","FG.full_width_only","TB.multi_theme","TB.layout_density","FG.covered"}
             rows = {x["id"]: x for x in data["checks"]}
@@ -1774,6 +1774,8 @@ def test_v13_corpus_and_checks():
             assert table["columns"] == "single" and 0 < table["ink_pct"] < 100
             assert table["reference"]["ink_pct"]["n"] == sum(map(len, stats["table_layout"].values())) - 1
             assert layout["where"] in md.read_text()
+            assert "utter- / ance." in rows["LA.1b"]["where"]
+            assert "Ta- / ble 2." in rows["LA.1b"]["where"]
             assert "16 marked notes" in rows["SEC.footnotes"]["value_and_range"]
             assert "9 distinct works" in rows["SEC.rw_distinct_cites"]["value_and_range"]
             assert "115 words" in rows["SEC.conclusion"]["value_and_range"]

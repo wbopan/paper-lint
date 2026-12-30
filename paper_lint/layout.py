@@ -47,7 +47,7 @@ def _prose(previous, tail):
 def _eligible(p):
     previous = p.line_texts[-2] if len(p.line_texts) >= 2 else p.text
     return (p.zone in ZONES and not p.non_prose_tail and not p.is_list_item
-            and not re.match(r"^(?:[•●▪◦□☐✓✔]|\(?[0-9a-zA-Z]+\)\s|\[\d+\]\s)", p.text)
+            and not re.match(r"^(?:[•●▪◦□☐✓✔]|\(?(?:\d{1,2}|[a-zA-Z]|[ivxIVX]+)\)\s|\[\d+\]\s)", p.text)
             and _prose(previous, p.last_line_text))
 
 

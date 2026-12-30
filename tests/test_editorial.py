@@ -93,8 +93,11 @@ def test_equation_endings_excluded():
     # The cross-page ending here is an inline formula continued after "=".
     equation, = [p for p in paper.paragraphs if p.last_line_text == "ln(SAT)."]
     assert equation.page_end > equation.page_start and not short_tail(equation)
+    # A continuation beginning with a citation year is not a list item.
+    continuation, = [p for p in paper.paragraphs if p.last_line_text == "on all states."]
+    assert continuation.text.startswith("(2021)") and short_tail(continuation)
     assert [p.last_line_text for p in paper.paragraphs if short_tail(p)] == [
-        "this work.", "order bound.", "each regularizer.",
+        "this work.", "on all states.", "order bound.", "each regularizer.",
     ]
 
 
