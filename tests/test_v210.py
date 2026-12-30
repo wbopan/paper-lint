@@ -1006,3 +1006,49 @@ def test_inner_panel_is_not_a_figure_boundary(tmp_path):
     _, fonts = measure_labels(paper)
     assert len(fonts) == 1 and fonts[0]["minimum"] == 4
     assert fonts[0]["text"] == "Small panel title"
+
+
+@pytest.mark.parametrize("zone", ["main_core", "appendix"])
+@pytest.mark.parametrize("label", ["Prior results.", "Prior results", "See [1, 2, 3]."])
+@pytest.mark.parametrize("panels,outer", [(2, False), (3, False), (2, True)])
+def test_stacked_panels_keep_labels_and_preceding_prose(tmp_path, zone, label, panels, outer):
+    source = tmp_path / "source.pdf"
+    target = tmp_path / "stacked.pdf"
+    numbered_paper(source, "", "")
+    prose = "We follow earlier studies [41, 42, 43]."
+    with pm.open(source) as doc:
+        page = doc.new_page(pno=1) if zone == "main_core" else doc.new_page()
+        page.insert_text((55, 75), "2 Results" if zone == "main_core" else "B Results",
+                         fontname="hebo", fontsize=14)
+        page.insert_text((55, 100), prose, fontsize=10)
+        for i in range(panels):
+            y = 120 + i * 102
+            corners = [(180, y), (410, y), (410, y + 85), (180, y + 85), (180, y)]
+            for start, end in zip(corners, corners[1:]):
+                page.draw_line(start, end, width=0.4)
+            if i == 0:
+                page.insert_text((195, y + 20), "Sample groups", fontsize=4)
+            page.insert_text((195, y + 70), label if i < panels - 1 else "Survey data", fontsize=10)
+        if outer:
+            page.draw_rect((175, 115, 415, y + 90))
+        page.insert_text(
+            (55, y + 110),
+            "Figure 1: Comparison of travel times for the study regions and survey groups.",
+            fontsize=10,
+        )
+        doc.save(target)
+    paper = parse_paper_pdf(target)
+    _, fonts = measure_labels(paper)
+    assert len(fonts) == 1 and fonts[0]["minimum"] == 4
+    assert fonts[0]["text"] == "Sample groups" and fonts[0]["zone"] == zone
+    text = " ".join(b.text for b in spot_blocks(paper) if b.zone == zone)
+    context = " ".join(prepare(paper, supplement=True)[0])
+    assert prose in text and prose in context
+    assert label not in text
+    # Only main figures are included as display evidence in the LLM context.
+    assert (label in context) == (zone == "main_core")
+    assert label not in context.split("PDF labels:")[0]
+    flags = [f for f in extract_text_metrics(paper)["evidence"]["degenerate_prose_flags"]
+             if f["rule"] in {"IN.invalid_cites", "C.out_of_range"}]
+    assert len(flags) == 1 and flags[0]["rule"] == "IN.invalid_cites"
+    assert flags[0]["confirmed"] and "3/3" in flags[0]["message"]

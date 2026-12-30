@@ -1172,11 +1172,15 @@ def find_table_and_figure_regions(
                       if frame.y0 < b["rect"].y1 <= cy0 - 2
                       and b["rect"].x1 >= fx0 + 10 and b["rect"].x0 <= fx1 - 10]
             if labels and all(frame.contains(r) for r in labels):
-                # A complete sentence immediately above the frame remains
-                # prose, even when it consists of only a word and a citation.
+                # A shared caption can sit below several stacked panels.
+                # Look for prose outside all of them. A label in an upper
+                # panel can itself end in a period or contain a citation.
+                upper_panels = [r for r in frames if top_y <= r.y0 and r.y1 <= frame.y0
+                                and r.x0 < fx1 and r.x1 > fx0]
                 previous = max((
                     b for b in blocks_info if top_y < b["rect"].y1 < frame.y0
                     and b["rect"].x1 >= fx0 + 10 and b["rect"].x0 <= fx1 - 10
+                    and not any(r.contains(b["rect"]) for r in upper_panels)
                 ), key=lambda b: b["rect"].y1, default=None)
                 if previous and sentence_block(previous):
                     top_y = previous["rect"].y1
