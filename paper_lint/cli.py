@@ -221,7 +221,8 @@ def lint_paper(
 
     # Pillar 3: zlab_lint
     if "zlab" in active:
-        zlab_res = run_zlab_checks(parsed, tex_path=tex_path, bib_path=bib_path, tex_proj=tex_proj)
+        zlab_res = run_zlab_checks(parsed, tex_path=tex_path, bib_path=bib_path, tex_proj=tex_proj,
+                                   page_limit=page_limit)
         pillars_ran.append("zlab")
     else:
         zlab_res = {

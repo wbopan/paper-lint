@@ -87,9 +87,10 @@ def test_pdf_tails(tmp_path):
     assert wide.line_widths[-1] / wide.line_widths[-2] < .25
     assert narrow.line_widths[-1] / narrow.line_widths[-2] >= .30
     assert short_tail(wide) and not short_tail(narrow)
-    for width, expected in [(49.99, True), (50, False), (60, False), (82, False)]:
+    for width, expected in [(49.99, True), (50, True), (59.99, True), (60, False), (82, False)]:
         assert short_tail(replace(wide, line_widths=[200, 200, width])) == expected
     assert not short_tail(replace(wide, line_widths=[400, 400, 160, 50]))
+    assert not short_tail(replace(wide, line_widths=[180, 180, 195, 56]))
     for last in ("https://example.org", "@".join(("person", "example.org")), "run_test()", "sin(x) = 0", "[1, 2]."):
         assert not short_tail(replace(wide, last_line_text=last, last_line_words=len(last.split())))
     assert not short_tail(replace(wide, zone="references"))
@@ -103,7 +104,8 @@ def test_all_split_endings_are_visible(tmp_path):
                   llm=None, figlint=dict(figures=[], consistency_flags=[]), raw_metrics={})
     rows = {r["id"]: r for r in fixed_checks(result, paper)}
     for key in ("LA.1a", "LA.1b"):
-        assert rows[key]["priority"] == "Mid" and not rows[key]["blocks_gate"]
+        assert rows[key]["priority"] == "High" and not rows[key]["blocks_gate"]
+        assert rows[key]["status"] == "Needs Revision"
         assert rows[key]["where"].count("Table 1 caption") == 6
 
 

@@ -1769,7 +1769,9 @@ def test_v13_corpus_and_checks():
             expanded = {"FG.4", "FG.6", "FG.8", "LA.4", "F.4"}
             assert expanded <= rows.keys()
             assert len(rows.keys() - extra - added - patterns - RULES.keys() - expanded) == 60 and data["summary"]["high"] > 0
-            assert all(rows[k]["priority"] == "Mid" and not rows[k]["blocks_gate"] for k in added)
+            assert all(not rows[k]["blocks_gate"] for k in added)
+            assert all(rows[k]["priority"] == "Mid" for k in added - {"LA.1b"})
+            assert rows["LA.1b"]["priority"] == "High" and rows["LA.1b"]["status"] == "Needs Revision"
             assert_evidence(rows, data, md.read_text())
             layout = rows["TB.layout_density"]
             assert layout["status"] == IMPROVE and "first p.3 (Δ+4)" in layout["where"]

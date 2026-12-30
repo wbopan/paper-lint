@@ -96,8 +96,12 @@ def test_equation_endings_excluded():
     # A continuation beginning with a citation year is not a list item.
     continuation, = [p for p in paper.paragraphs if p.last_line_text == "on all states."]
     assert continuation.text.startswith("(2021)") and short_tail(continuation)
+    # On p. 5, the short prose ending contains an inline variable.
+    ending, = [p for p in paper.paragraphs if p.last_line_text == "inclusion of bt."]
+    assert ending.page_end == 5 and ending.last_line_words == 3
+    assert 0.25 < ending.line_widths[-1] / ending.line_widths[-2] < 0.26
     assert [p.last_line_text for p in paper.paragraphs if short_tail(p)] == [
-        "this work.", "on all states.", "order bound.", "each regularizer.",
+        "this work.", "on all states.", "inclusion of bt.", "order bound.", "each regularizer.",
     ]
 
 
@@ -116,7 +120,8 @@ def test_all_short_lines_reported():
     result = dict(zlab=raw, text_stats={"evidence": {}}, layout_findings=[], llm=None,
                   figlint=dict(figures=[], consistency_flags=[]), raw_metrics={})
     row, = [r for r in fixed_checks(result, paper) if r["id"] == "LA.1a"]
-    assert row["priority"] == "Mid" and not row["blocks_gate"]
+    assert row["priority"] == "High" and not row["blocks_gate"]
+    assert row["status"] == "Needs Revision"
     assert row["where"].count("¶") == len(expected)
     assert all(p.last_line_text in row["where"] for p in expected)
 

@@ -271,6 +271,7 @@ class ParsedPaper:
     reference_boxes: dict = dataclasses.field(default_factory=dict)
     footnotes: list[NoteLines] = dataclasses.field(default_factory=list)
     supplementary_ref_numbers: set[int] = dataclasses.field(default_factory=set)
+    last_main_column_fills: tuple[float, ...] = ()
 
 
 def is_mono_span(span: dict) -> bool:
@@ -1610,8 +1611,11 @@ def is_display_math_or_noise(ln: CleanLine, body_sz: float, page_h: float = 792.
     return False
 
 
-def _bottom_gap_lines(lines: list[CleanLine], end_page: int, body_size: float, two_col: bool) -> float:
-    """Measure unused space from printed baselines, independent of page margins."""
+def _last_page_usage(
+    lines: list[CleanLine], end_page: int, body_size: float, two_col: bool,
+    width: float, displays: list[CaptionItem | TableItem | FigureRegion],
+) -> tuple[float, tuple[float, ...]]:
+    """Measure vertical reach in each column against interior body baselines."""
     def baseline(line):
         # The longest span avoids most superscripts and inline math.
         span = max(line.spans, key=lambda s: len(s["text"]), default=None)
@@ -1619,7 +1623,7 @@ def _bottom_gap_lines(lines: list[CleanLine], end_page: int, body_size: float, t
 
     end = [line for line in lines if line.page == end_page]
     if not end:
-        return 0.0
+        return 0.0, ()
     body = [line for line in lines if line.col >= 0 and abs(line.dom_size - body_size) < 0.55]
     interior = [line for line in body if 1 < line.page < end_page]
     columns = collections.defaultdict(list)
@@ -1631,13 +1635,26 @@ def _bottom_gap_lines(lines: list[CleanLine], end_page: int, body_size: float, t
         gaps.extend(b - a for a, b in zip(ys, ys[1:]) if b > a)
     pitch = median(gaps) if gaps else max(10.0, body_size * 1.15)
     bottom = max(ys[-1] for ys in columns.values())
-    right = [line for line in end if line.col == 1] if two_col else end
-    gap = max(0.0, bottom - max(map(baseline, right or end))) / pitch
-    if not right:
-        # The whole right column is unused.
-        top = min(ys[0] for ys in columns.values())
-        gap += (bottom - top) / pitch + 1
-    return round(gap, 1)
+    top = min(ys[0] for ys in columns.values())
+    height = bottom - top + pitch
+    bottoms = [0.0, 0.0] if two_col else [0.0]
+    for line in end:
+        i = int(two_col and line.col == 1)
+        bottoms[i] = max(bottoms[i], baseline(line))
+    # Display text is excluded from the prose stream. A bottom float can
+    # still occupy the last column or span both columns.
+    for obj in displays:
+        if obj.page != end_page or obj.zone != "main_core":
+            continue
+        x0, _, x1, y1 = obj.bbox
+        for i in range(len(bottoms)):
+            if not two_col or x1 - x0 > 0.52 * width or i == int(x1 > width / 2 + 20):
+                bottoms[i] = max(bottoms[i], y1)
+    fills = tuple(max(0.0, min(1.0, (y - top + pitch) / height)) if y else 0.0 for y in bottoms)
+    gap = max(0.0, bottom - (bottoms[-1] or bottoms[0])) / pitch
+    if not bottoms[-1]:
+        gap += height / pitch
+    return round(gap, 1), fills
 
 
 def _footnotes(lines, body_size, height):
@@ -2043,7 +2060,10 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
     parse_integrity_ok = len(parse_integrity_errors) == 0
 
     # 1. Exact bottom-line alignment gap on main_core_end_page (lines short of normal body bottom margin)
-    bottom_gap_lines = _bottom_gap_lines(main_core_lines, main_core_end_page, body_sz, is_two_col)
+    bottom_gap_lines, column_fills = _last_page_usage(
+        main_core_lines, main_core_end_page, body_sz, is_two_col, W,
+        [*all_captions, *all_tables, *all_fig_regions],
+    )
 
     # 2. Hyphen-broken 1-word paragraph tails, orphan headings, overfull hboxes, hyphen ladders, mid-page floats
     # Estimate right-margin limit per column from main_core body lines
@@ -2187,6 +2207,7 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
         main_body_pages=max(1, main_body_pages),
         main_core_end_page=main_core_end_page,
         last_main_page_bottom_gap_lines=bottom_gap_lines,
+        last_main_column_fills=column_fills,
         ref_start_page=ref_start_page,
         app_start_page=app_start_page,
         abstract_text=abstract_text,

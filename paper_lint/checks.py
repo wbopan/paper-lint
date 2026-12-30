@@ -121,6 +121,9 @@ ADVICE = {
     "IN.duplicate_prose": "Compare the repeated passages before removing any duplicate.",
     "IN.invalid_cites": "Check the citation against the printed reference list.",
     "IN.compile": "Fix the compiler error and rebuild.",
+    "SUB.1": "Check the final column and use available space for relevant missing evidence.",
+    "LA.1a": "Rephrase the paragraph so its final line carries more of the sentence.",
+    "LA.1b": "Reflow the paragraph to keep its final word intact.",
     "IN.page_limit": "Verify the last main-text page against the submission limit.",
 }
 
@@ -304,7 +307,7 @@ def findings(result, paper):
             f["status"] == "RASTER_ONLY" and f["rel_path"] in x["message"] for f in fig["figures"]
         ):
             continue
-        if x["severity"] != "INFO" or x["rule"] in {"F.4", "C.6"}:
+        if x["severity"] != "INFO" or x["rule"] in {"F.4", "C.6", "SUB.1"}:
             yield x
     for x in result["layout_findings"]:
         if x["rule"] == "FG.raster_wrapped" and fig["status"] != "PDF_ONLY_PARTIAL":
@@ -360,7 +363,9 @@ def fixed_checks(result, paper):
     for key, items in groups.items():
         x = min(items, key=lambda x: ("FAIL", "WARN", "INFO").index(x["severity"]))
         hard = any(item["blocks_gate"] for item in items)
-        status = REVISION if hard else GOOD if x["severity"] == "INFO" else IMPROVE
+        # Layout can warrant revision without being a confirmed submission error.
+        urgent = key in {"LA.1a", "LA.1b", "SUB.1"} and x["severity"] == "FAIL"
+        status = REVISION if hard or urgent else GOOD if x["severity"] == "INFO" else IMPROVE
         category = x.get("category", "Integrity")
         why = x.get("why") or REASONS.get(category, REASONS["Integrity"])
         seen = {}
@@ -414,7 +419,7 @@ def fixed_checks(result, paper):
             "L.2": "Review unsupported claims of novelty or importance",
             "L.9": "Look for a definition next to the first use",
             "L.10": "Check punctuation after abbreviated examples",
-            "LA.1a": "Review final lines of 1–2 words or 3 words below 25% of the local width",
+            "LA.1a": "Review final lines of 1–2 words or 3 words below 30% of the local width",
             "LA.1b": "Review split words on short final lines",
             "LA.1c": "Review an isolated final line on the next page",
             "FG.5": "Review two or more successive text-only pages",
@@ -424,11 +429,13 @@ def fixed_checks(result, paper):
             "FG.shadow_gradient": "Check shading or offset translucent shapes",
             "FG.raster_wrapped": "Inspect image-only artwork at print size",
             "C.3": "Review bibliographies with fewer than 35 entries",
-            "SUB.1": "Review the last main-text page for overflow or excess space",
         }.get(key, "0 confirmed errors" if hard else x.get("criterion", "Review each occurrence"))
         if key.startswith(("LA.", "L.", "S.2", "FG.5")) and len(locations) > 1:
             first = f"{len(locations)} locations"
-        yield check(key, title, status, first, why, where, criterion, hard=hard)
+        row = check(key, title, status, first, why, where, criterion, hard=hard)
+        if urgent:
+            row["priority"] = "High"
+        yield row
 
 
 def semantic_checks(sem, refs):

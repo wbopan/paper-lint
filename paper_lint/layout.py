@@ -29,7 +29,7 @@ def _short(words, widths):
     # Use nearby rendered lines, never the whole page or a nominal column.
     # A float may narrow just the final few lines.
     body = min(widths[-2], median(widths[-4:-1]))
-    return 0 < widths[-1] < body / 4
+    return 0 < widths[-1] < 0.30 * body
 
 
 BIBLIOGRAPHY = re.compile(

@@ -130,6 +130,7 @@ def run_zlab_checks(
     tex_path: Path | None = None,
     bib_path: Path | None = None,
     tex_proj: TexProject | None = None,
+    page_limit: int | None = None,
 ) -> dict[str, Any]:
     """Run all deterministic zlab Writing Guide + Figure & Table Guide checks."""
     findings: list[dict[str, Any]] = []
@@ -238,27 +239,57 @@ def run_zlab_checks(
                     search=p_sec["title"], location=f"p.{p_sec['page']}", source_loc=_loc_q(p_sec["title"]),
                 )
 
-    # SUB.1 Main-body last-page bottom alignment & spillover (calibrated on 16 ACL Award papers: P50=0.0L, P90=0.3L)
-    if parsed.ref_start_page and parsed.main_core_end_page >= 4:
-        end_pg = parsed.main_core_end_page
-        gap_l = parsed.last_main_page_bottom_gap_lines
-        end_pg_lines = parsed.main_core_end_page_lines
-        end_pg_paras = [p for p in parsed.paragraphs if p.zone == "main_core" and p.page_end == end_pg]
-        has_post_on_end_pg = any(p.zone == "post_conclusion" and p.page_start == end_pg for p in parsed.paragraphs)
-        last_tail = end_pg_paras[-1].last_line_text if end_pg_paras else f"page {end_pg}"
-        if end_pg >= 9 and 1 <= end_pg_lines <= 10 and parsed.is_two_col and parsed.main_body_pages <= 9:
-            _add(
-                findings, "SUB.1", "Layout/Budget", "WARN",
-                f"Main body spills onto p.{end_pg} by only ~{end_pg_lines} lines (tighten wording to land cleanly on the bottom line of p.{end_pg-1}).",
-                search=last_tail, location=f"p.{end_pg}", source_loc=_loc_q(last_tail),
-            )
-        elif gap_l >= 2.5:
-            post_note = " before Limitations/Ethics on the same page (if exempt from page limit, moving it to the next page frees this budget)" if has_post_on_end_pg else ""
-            _add(
-                findings, "SUB.1", "Layout/Budget", "WARN",
-                f"Main body ends ~{gap_l:.1f} lines above the bottom margin of p.{end_pg}{post_note}.",
-                search=last_tail, location=f"p.{end_pg}", source_loc=_loc_q(last_tail),
-            )
+    # SUB.1 uses the main-text boundary only. Overruns of an explicit
+    # budget are handled by IN.page_limit in the CLI.
+    end_pg = parsed.main_core_end_page
+    fills = parsed.last_main_column_fills
+    gap = parsed.last_main_page_bottom_gap_lines
+    page_fill = sum(fills) / len(fills) if fills else None
+    if page_limit is not None:
+        assess = end_pg < page_limit or (end_pg == page_limit and bool(fills))
+    else:
+        # No inferred page budget. Keep the physical gap check for complete papers.
+        assess = (parsed.ref_start_page and end_pg >= 4
+                  and (gap >= 2.5 or (page_fill is not None and page_fill < 0.80)))
+    if assess:
+        shared = (parsed.ref_start_page == end_pg or parsed.app_start_page == end_pg
+                  or any(p.zone == "post_conclusion" and p.page_start == end_pg for p in parsed.paragraphs))
+        details = [f"Main text ends on p.{end_pg}"]
+        if page_limit is not None:
+            details.append(f"limit {page_limit} pages")
+        if page_fill is not None:
+            details.append(f"page fill {page_fill:.1%}")
+            if parsed.is_two_col:
+                details.append(f"last column {fills[-1]:.1%}")
+        if gap:
+            details.append(f"~{gap:g} lines below main text")
+        if shared:
+            details.append("other sections share this page")
+        # A separate bibliography leaves the page budget easier to assess.
+        # Across 84 such papers, P15 page fill and P25 final-column fill
+        # are both about 81%. With no closing material, P15 is about 98%.
+        short = page_limit is not None and end_pg < page_limit
+        reach = min(page_fill, fills[-1]) if page_fill is not None else None
+        if short or (reach is not None and reach < 0.80 and (page_limit is not None or not shared)):
+            severity = "FAIL"
+        elif page_limit is None or reach is None or reach < 0.98:
+            severity = "WARN"
+        else:
+            severity = "INFO"
+        last = next((p.last_line_text for p in reversed(parsed.paragraphs)
+                     if p.zone == "main_core" and p.page_end == end_pg), "")
+        _add(findings, "SUB.1", "Layout/Budget", severity, " · ".join(details),
+             search=last, location=f"p.{end_pg}", source_loc=_loc_q(last) if last else "")
+        findings[-1].update(
+            why="Page averages can hide unused space in the final column.",
+            criterion=(
+                "Reach the last allowed page and fill ≥98% of the page and final column. "
+                "High if a whole page is unused or either fill is below 80%."
+                if page_limit is not None else
+                "Review gaps of ≥2.5 lines or page fill below 80%. "
+                "High requires fill below 80% on a page without closing sections or references."
+            ),
+        )
 
     max_lines = 24 if parsed.is_two_col else 12
     short_paras = [p for p in parsed.paragraphs if p.zone == "main_core" and not p.is_list_item and p.n_lines < 3]
@@ -561,7 +592,7 @@ def run_zlab_checks(
     for rule, loc, quote, text in tail_findings(parsed):
         message = ("Review the short final line." if rule == "LA.1a"
                    else "Review the word split across the final two lines.")
-        _add(findings, rule, "Layout", "WARN", message, search=quote, location=loc,
+        _add(findings, rule, "Layout", "FAIL", message, search=quote, location=loc,
              source_loc=_loc_q(text[-80:]))
     widow_paras = [p for p in parsed.paragraphs if p.is_widow_para and not any(tails(p))
                    and prose_ending(p) and p.col >= 0 and p.end_col >= 0]
