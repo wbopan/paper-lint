@@ -701,6 +701,8 @@ def find_table_and_figure_regions(
     body_sz: float,
     is_two_col: bool,
     page_td: dict[str, Any] | None = None,
+    *,
+    in_bibliography: bool = False,
 ) -> tuple[list[pymupdf.Rect], list[CaptionItem], list[TableItem], list[FigureRegion], int]:
     """Detect figure and table regions + captions + figure text profiles on a page.
 
@@ -1092,6 +1094,30 @@ def find_table_and_figure_regions(
     # Detect PyMuPDF raster/vector figure areas (above or beside figure captions) & extract internal text/number/dot-abbr counts
     fig_regions: list[FigureRegion] = []
     page_imgs = page.get_image_info()
+    # Read possible bibliography boundaries before masking figures. A
+    # bracketed number alone can also label a panel or a cited baseline.
+    bib_marks = []
+    frames = []
+    if fig_caps and (in_bibliography or any(
+        BIBLIOGRAPHY.fullmatch(b["first_line"]) or BIBLIOGRAPHY.fullmatch(b["text"])
+        for b in blocks_info
+    )):
+        # A float can immediately follow the last entry without a new
+        # section heading. Its enclosed labels are not bibliography entries.
+        frames = [pymupdf.Rect(box) for op, box in page.get_bboxlog()
+                  if op in ("stroke-path", "fill-image", "fill-path")
+                  and body_sz < box[3] - box[1] < 0.9 * H]
+        for ln in extract_clean_lines(page, body_sz, is_two_col, exclude_rects, page_td=td):
+            heading = is_section_heading_line(ln, body_sz)
+            if not heading and not (in_bibliography and NUMBERED_ENTRY_RE.match(ln.text)):
+                continue
+            box = pymupdf.Rect(ln.x0, ln.y0, ln.x1, ln.y1)
+            if any(frame.contains(box) for frame in frames):
+                continue
+            if heading:
+                in_bibliography = bool(BIBLIOGRAPHY.fullmatch(ln.text))
+            if in_bibliography:
+                bib_marks.append(box)
     for fc in fig_caps:
         cx0, cy0, cx1, cy1 = fc.bbox
         if is_two_col:
@@ -1107,10 +1133,8 @@ def find_table_and_figure_regions(
         # A bibliography can continue without its heading. Search the
         # column, since a centered caption may miss left-aligned labels.
         bib_bottom = max((
-            b["rect"].y1 for b in blocks_info
-            if b["rect"].y1 < cy0
-            and (not is_two_col or (b["rect"].x1 > fx0 and b["rect"].x0 < fx1))
-            and (BIBLIOGRAPHY.fullmatch(b["first_line"]) or NUMBERED_ENTRY_RE.match(b["text"]))
+            r.y1 for r in bib_marks if r.y1 < cy0
+            and (not is_two_col or (r.x1 > fx0 and r.x0 < fx1))
         ), default=None)
         top_y = bib_bottom or 40.0
         for bi in blocks_info:
@@ -1118,6 +1142,8 @@ def find_table_and_figure_regions(
             if br.y1 > cy0 - 2 or br.y1 <= top_y:
                 continue
             if br.x1 < fx0 + 10 or br.x0 > fx1 - 10:
+                continue
+            if bib_bottom and any(frame.contains(br) for frame in frames):
                 continue
             if bi["n_lines"] >= 2 and abs(bi["size"] - body_sz) <= 1.0 and (br.width > 0.55 * (fx1 - fx0)) and len(bi["text"]) > 100:
                 top_y = max(top_y, br.y1)
@@ -1623,11 +1649,20 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
     page_tab_counts: dict[int, int] = {}
     page_ws_frac: dict[int, float] = {}
 
+    in_bibliography = False
     for pno in range(n_pages):
         pg = doc[pno]
         page_td = pg.get_text("dict")
-        excl, caps, tabs, fregs, n_figs = find_table_and_figure_regions(pg, body_sz, is_two_col, page_td=page_td)
+        excl, caps, tabs, fregs, n_figs = find_table_and_figure_regions(
+            pg, body_sz, is_two_col, page_td=page_td, in_bibliography=in_bibliography
+        )
         lines = extract_clean_lines(pg, body_sz, is_two_col, excl, page_td=page_td)
+        # Continue a bibliography across page boundaries until a new
+        # section starts. Use only headings outside the final float masks.
+        for ln in reversed(lines):
+            if is_section_heading_line(ln, body_sz):
+                in_bibliography = bool(BIBLIOGRAPHY.fullmatch(ln.text))
+                break
         all_lines.extend(lines)
         all_captions.extend(caps)
         all_tables.extend(tabs)

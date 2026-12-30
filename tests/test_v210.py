@@ -804,3 +804,48 @@ def test_bibliography_before_figure(tmp_path, title, split_at, caption_x):
         f["rule"] in ("IN.invalid_cites", "C.out_of_range")
         for f in extract_text_metrics(paper)["evidence"]["degenerate_prose_flags"]
     )
+
+
+@pytest.mark.parametrize(
+    "label,size",
+    [
+        ("(1) Input", 9),
+        ("[1] Input", 9),
+        ("[1] Smith et al.", 9),
+        ("[1] We count trips by region and time.", 10),
+    ],
+)
+@pytest.mark.parametrize("layout", ["main", "appendix", "continued", "after_list"])
+def test_numbered_figure_labels(tmp_path, label, size, layout):
+    source = tmp_path / "source.pdf"
+    target = tmp_path / "numbered_figure.pdf"
+    numbered_paper(
+        source,
+        "[1, 2, 3]",
+        "[11-15]" if layout == "continued" else "[2]",
+        "Supplementary References" if layout == "continued" else None,
+        split_at=4,
+    )
+    with pm.open(source) as doc:
+        page = doc[0] if layout == "main" else doc[-1]
+        if layout == "after_list":
+            page.insert_text((55, 160), "B References", fontname="hebo", fontsize=14)
+            page.insert_text((55, 190), "[11] A regional study of trip durations.", fontsize=10)
+        page.draw_rect((60, 550, 450, 660))
+        page.draw_rect((95, 570, 275, 645))
+        page.insert_text((105, 585), "Small sample label", fontsize=4)
+        page.insert_text((105, 610), label, fontsize=size)
+        page.insert_text((280, 630), "Measured result", fontsize=9)
+        page.insert_text(
+            (60, 680),
+            "Figure 1: Survey estimates for the duration of trips in two different regions.",
+            fontsize=10,
+        )
+        doc.save(target)
+    paper = parse_paper_pdf(target)
+    _, fonts = measure_labels(paper)
+    assert len(fonts) == 1
+    assert fonts[0]["zone"] == ("main_core" if layout == "main" else "appendix")
+    assert fonts[0]["minimum"] == 4 and "Small sample label" in fonts[0]["text"]
+    expected = {"continued": set(range(11, 16)), "after_list": {11}}
+    assert paper.supplementary_ref_numbers == expected.get(layout, set())
