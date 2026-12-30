@@ -12,7 +12,7 @@ import pymupdf as pm
 from .discourse import ARC, Syntax, body, profile
 from .evidence import frequencies, section
 from .framing import normalize
-from .layout import prefix
+from .layout import prose_end_page, prefix
 
 DATA = Path(__file__).parent / "data"
 EXPR = json.loads((DATA / "expressions.json").read_text())
@@ -213,8 +213,8 @@ def structure(paper):
                                           f"{len(caps)} detected caption blocks · "
                                           + (frequencies(counts) or "none"))
     pages = [c.page for c in caps if c.kind == "figure"]
-    if len(pages) >= 2 and paper.main_core_end_page:
-        out["rh.spread_fig"] = (pstdev(pages) / paper.main_core_end_page,
+    if len(pages) >= 2 and prose_end_page(paper):
+        out["rh.spread_fig"] = (pstdev(pages) / prose_end_page(paper),
                                 "Figure pages " + ", ".join(map(str, pages)))
     return out
 

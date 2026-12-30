@@ -8,7 +8,7 @@ from statistics import median
 import numpy as np
 import pymupdf as pm
 
-from .layout import prefix
+from .layout import prose_end_page, prefix
 
 FAMILIES = {
     "percentage": r"%|\bpercent(?:age)?s?\b",
@@ -28,7 +28,7 @@ def figure_widths(doc, paper):
     mid = w / 2
     spans = [
         (l["bbox"][0], l["bbox"][2])
-        for i in range(min(6, paper.main_core_end_page))
+        for i in range(min(6, prose_end_page(paper)))
         for b in doc[i].get_text("dict", flags=0)["blocks"]
         for l in b["lines"]
         if 0.29 * w < l["bbox"][2] - l["bbox"][0] < 0.43 * w

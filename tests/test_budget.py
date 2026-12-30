@@ -2,6 +2,7 @@
 import json
 import subprocess
 import sys
+from pathlib import Path
 from statistics import median
 
 import pymupdf as pm
@@ -128,3 +129,86 @@ def test_no_inferred_budget_for_shared_pages(tmp_path, closing, priority):
     assert "75.0%" in row["value_and_range"]
     assert "limit" not in row["value_and_range"]
     assert "2.5 lines" in row["criterion"] and "98%" not in row["criterion"]
+
+
+def display_page(path, *, heading="", two=False, bottom=704, heading_below=False):
+    """Insert a page with a captioned figure between the text and references."""
+    budget_pdf(path, two=two)
+    with pm.open(path) as doc:
+        page = doc.new_page(pno=4, width=600, height=800)
+        if heading:
+            page.insert_text((60, bottom + 30 if heading_below else 68), heading,
+                             fontsize=14, fontname="hebo")
+        page.draw_rect((60, 92, 540, bottom - 25))
+        page.insert_text((110, 200), "Recorded totals", fontsize=10)
+        page.insert_text((60, bottom),
+                         "Figure 1: Rainfall measured at all stations during the summer and winter seasons.",
+                         fontsize=10)
+        doc.saveIncr()
+
+
+@pytest.mark.parametrize("two,bottom,status", [
+    (False, 704, "Good"), (True, 704, "Good"), (False, 460, "Needs Revision"),
+])
+def test_final_figure_without_prose(tmp_path, two, bottom, status):
+    path = tmp_path / "figure.pdf"
+    display_page(path, two=two, bottom=bottom)
+    paper = parse_paper_pdf(path)
+    assert paper.is_two_col == two
+    assert paper.main_core_end_page == 5 and paper.main_core_end_page_lines == 0
+    assert paper.ref_start_page == 6
+    assert len(paper.last_main_column_fills) == (2 if two else 1)
+    row = rows(paper, page_limit=5)["SUB.1"]
+    assert row["status"] == status and not row["blocks_gate"]
+    assert "p.5" in row["value_and_range"]
+
+
+@pytest.mark.parametrize("heading", ["Limitations", "Acknowledgments", "References", "Appendix"])
+def test_display_after_main_boundary(tmp_path, heading):
+    path = tmp_path / "closing.pdf"
+    display_page(path, heading=heading)
+    paper = parse_paper_pdf(path)
+    assert any(c.page == 5 for c in paper.captions)
+    assert paper.main_core_end_page == 4
+    assert rows(paper, page_limit=4)["SUB.1"]["status"] == "Good"
+
+
+def test_display_before_references_on_same_page(tmp_path):
+    path = tmp_path / "shared.pdf"
+    display_page(path, heading="References", heading_below=True, bottom=460)
+    paper = parse_paper_pdf(path)
+    assert paper.ref_start_page == paper.main_core_end_page == 5
+    assert rows(paper)["SUB.1"]["priority"] == "Mid"
+
+
+def test_only_figure_over_limit_blocks_strict(tmp_path):
+    path = tmp_path / "overflow.pdf"
+    display_page(path)
+    report = tmp_path / "report.json"
+    run = subprocess.run(
+        [sys.executable, "-m", "paper_lint.cli", str(path), "--strict", "--only", "zlab",
+         "--page-limit", "4", "--json", str(report)], timeout=90,
+    )
+    assert run.returncode == 1
+    data = json.loads(report.read_text())
+    assert not data["errors"] and data["paper"]["main_core_end_page"] == 5
+    assert [r["id"] for r in data["checks"] if r["blocks_gate"]] == ["IN.page_limit"]
+    assert not any(r["id"] == "SUB.1" for r in data["checks"])
+
+
+def test_full_page_table_before_acknowledgments():
+    path = Path(__file__).resolve().parents[1] / "data/corpus_pdfs/iclr2021_oral_50d95850.pdf"
+    if not path.exists():
+        pytest.skip("Local reference corpus unavailable")
+    paper = parse_paper_pdf(path)
+    assert any(t.page == 9 and t.caption_num == "2" for t in paper.tables)
+    assert paper.main_core_end_page == 9 and paper.main_core_end_page_lines == 0
+    assert paper.main_prose_end_page == 8 and paper.ref_start_page == 10
+    assert len(paper.last_main_column_fills) == 1 and paper.last_main_column_fills[0] > .95
+    assert "SUB.1" not in rows(paper)
+    assert rows(paper, page_limit=9)["SUB.1"]["status"] == "Can Be Improved"
+
+    # The frozen table metrics were calibrated through the last prose page.
+    from paper_lint.visual_checks.measure import measure
+    _, where, _ = measure(paper)
+    assert "Table 1 p.6" in where["tab.rule_heavy"] and "Table 2 p.9" not in where["tab.rule_heavy"]

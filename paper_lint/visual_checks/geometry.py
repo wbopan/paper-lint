@@ -8,6 +8,7 @@ import numpy as np
 import pymupdf as pm
 
 from ..figure_lint.extract import is_bold
+from ..layout import prose_end_page
 from ..pdf_parser import is_mono_span
 from .axes import cx, cy, segments
 
@@ -348,7 +349,7 @@ def columns(p, doc):
     # and the parser's height can exclude a sparse footnote band.
     starts = [[], []]
     bottoms = []
-    for j in range(1, min(6, p.main_core_end_page)):
+    for j in range(1, min(6, prose_end_page(p))):
         for block in doc[j].get_text("dict", flags=pm.TEXTFLAGS_DICT & ~pm.TEXT_PRESERVE_IMAGES)["blocks"]:
             for line in block.get("lines", []):
                 if not any(s.get("alpha") != 0 for s in line["spans"]):

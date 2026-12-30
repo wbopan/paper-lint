@@ -9,7 +9,7 @@ from statistics import median
 import numpy as np
 import pymupdf as pm
 
-from ..layout import prefix
+from ..layout import prose_end_page, prefix
 from ..pdf_parser import is_bold_span, is_mono_span
 from .axes import cx, cy, native, supported
 from .figures import palette
@@ -632,7 +632,7 @@ def measure(p):
             spot_masks.extend(pm.Rect(c.bbox) for c in app)
             runs[i] = signatures(ss, cols, spot_masks)
             extra.extend(links(page, ss, cols, spot_masks, em, raw))
-            if i > p.main_core_end_page:
+            if i > prose_end_page(p):
                 continue
             visible = [s for s in ss if not any(inside(s, m) for m in masks)]
             if i <= 8:
@@ -664,7 +664,7 @@ def measure(p):
                 (np.std(widths) / np.mean(widths), ", ".join(f"{loc} {v:.2f} columns" for v, loc, _ in reach))
             )
             samples["fit.f_short"].extend((v, loc) for v, loc, _ in reach)
-    if len(cols) == 2 and p.main_core_end_page >= 7 and not missing.intersection(range(2, 8)):
+    if len(cols) == 2 and prose_end_page(p) >= 7 and not missing.intersection(range(2, 8)):
         samples["seq.wide"].append(
             (len(wide_pages), ", ".join(f"p.{i}" for i in sorted(wide_pages)) or "No wide floats on pp.2–7")
         )

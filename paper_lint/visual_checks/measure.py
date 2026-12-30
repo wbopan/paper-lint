@@ -8,7 +8,7 @@ import numpy as np
 import pymupdf as pm
 
 from ..figure_lint.extract import is_bold
-from ..layout import first_mentions
+from ..layout import prose_end_page, first_mentions
 from .axes import cx, cy
 from .figures import drift, figure
 from .geometry import (
@@ -39,6 +39,7 @@ MINIMA = {"FG.tall_subplot", "FG.squashed_subplot", "face.heading_gap", "rhythm.
 
 
 def measure(p, *, aspect_limit=None):
+    end_page = prose_end_page(p)
     samples = defaultdict(list)
     details = {}
     palettes = []
@@ -65,7 +66,7 @@ def measure(p, *, aspect_limit=None):
         )
     with pm.open(p.path) as doc:
         cols = columns(p, doc)
-        for i in range(1, p.main_core_end_page + 1):
+        for i in range(1, end_page + 1):
             page = doc[i - 1]
             ss = list(text(page))
             em = p.body_size
@@ -192,7 +193,7 @@ def measure(p, *, aspect_limit=None):
                     samples["rhythm.space_drift"].append(
                         ((hi - lo) / median(leading), f"{s} {lo:.2f} pt vs {t} {hi:.2f} pt")
                     )
-        if cols and body and p.main_core_end_page > 1:
+        if cols and body and end_page > 1:
             later = sum(i > 1 for i in notes)
             details["footnotes"] = dict(total=len(notes), after_first=later, pages=notes)
             samples["LY.zero_footnotes"].append(
@@ -201,10 +202,10 @@ def measure(p, *, aspect_limit=None):
         if (
             len(captions) >= 2
             and len([v for v in p.tables + p.figure_regions if v.zone == "main_core"]) >= 2
-            and p.main_core_end_page
+            and end_page
         ):
             samples["LY.stacked_top_floats"].append(
-                (len(stacks) / p.main_core_end_page, ", ".join(stacks) or "No stacked pairs")
+                (len(stacks) / end_page, ", ".join(stacks) or "No stacked pairs")
             )
     if len(palettes) > 1:
         samples["sw.drift"].append((drift(palettes), f"{len(palettes)} figures with solid colors"))

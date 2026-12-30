@@ -12,6 +12,11 @@ TAIL = re.compile(
 )
 
 
+def prose_end_page(paper):
+    """Keep the original prose span for metrics calibrated before float-only pages counted."""
+    return getattr(paper, "main_prose_end_page", None) or paper.main_core_end_page
+
+
 def tails(p):
     count = p.line_pages.count(p.page_end) if p.page_end > p.page_start else 0
     return bool(p.n_lines > 1 and TAIL.fullmatch(p.last_line_text.strip())), count

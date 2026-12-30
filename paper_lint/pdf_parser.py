@@ -272,6 +272,7 @@ class ParsedPaper:
     footnotes: list[NoteLines] = dataclasses.field(default_factory=list)
     supplementary_ref_numbers: set[int] = dataclasses.field(default_factory=set)
     last_main_column_fills: tuple[float, ...] = ()
+    main_prose_end_page: int | None = None
 
 
 def is_mono_span(span: dict) -> bool:
@@ -1611,6 +1612,37 @@ def is_display_math_or_noise(ln: CleanLine, body_sz: float, page_h: float = 792.
     return False
 
 
+def _budget_displays(
+    captions: list[CaptionItem], tables: list[TableItem], figures: list[FigureRegion],
+    boundary: CleanLine | None, two_col: bool, width: float,
+) -> list[CaptionItem | TableItem | FigureRegion]:
+    """Use the caption's reading position on a page shared with closing matter.
+
+    Figure masks can start above the section heading. Keep a region and its
+    caption on the same side of the boundary without changing corpus zones.
+    """
+    def before_heading(cap):
+        if boundary is None:
+            return cap.zone == "main_core"
+        if cap.page != boundary.page:
+            return cap.page < boundary.page
+        x0, y0, x1, _ = cap.bbox
+        if two_col and boundary.col >= 0:
+            if x1 <= width / 2 + 14 and boundary.col == 1:
+                return True
+            if x0 >= width / 2 - 14 and boundary.col == 0:
+                return False
+        return y0 < boundary.y0
+
+    included = [c for c in captions if before_heading(c)]
+    keys = {(c.page, c.kind, c.num) for c in included}
+    return [
+        *included,
+        *(t for t in tables if (t.page, "table", t.caption_num) in keys),
+        *(f for f in figures if (f.page, "figure", f.caption_num) in keys),
+    ]
+
+
 def _last_page_usage(
     lines: list[CleanLine], end_page: int, body_size: float, two_col: bool,
     width: float, displays: list[CaptionItem | TableItem | FigureRegion],
@@ -1622,7 +1654,7 @@ def _last_page_usage(
         return span["origin"][1] if span else line.y1
 
     end = [line for line in lines if line.page == end_page]
-    if not end:
+    if not lines:
         return 0.0, ()
     body = [line for line in lines if line.col >= 0 and abs(line.dom_size - body_size) < 0.55]
     interior = [line for line in body if 1 < line.page < end_page]
@@ -1644,7 +1676,7 @@ def _last_page_usage(
     # Display text is excluded from the prose stream. A bottom float can
     # still occupy the last column or span both columns.
     for obj in displays:
-        if obj.page != end_page or obj.zone != "main_core":
+        if obj.page != end_page:
             continue
         x0, _, x1, y1 = obj.bbox
         for i in range(len(bottoms)):
@@ -1763,6 +1795,17 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
     display_eq_count = 0
     last_eq_pg_col_y: tuple[int, int, float] | None = None
 
+    budget_boundary = None
+
+    def record_section(line: CleanLine, title: str):
+        nonlocal budget_boundary
+        sections.append({"title": title, "zone": zone, "page": line.page})
+        # A later main section can supersede an early Limitations heading.
+        if zone == "main_core":
+            budget_boundary = None
+        elif budget_boundary is None:
+            budget_boundary = line
+
     note_candidates = []
     reference_boxes = collections.defaultdict(list)
     line_zones = {}
@@ -1795,7 +1838,7 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
         ):
             zone = "post_conclusion"
             current_section = "Acknowledgments"
-            sections.append({"title": current_section, "zone": zone, "page": ln.page})
+            record_section(ln, current_section)
             if not POST_CONCL_RE.match(t):
                 zone_lines[zone].append((current_section, ln))
             continue
@@ -1806,38 +1849,38 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
                 zone = "references"
                 ref_start_page = ln.page
                 current_section = "References"
-                sections.append({"title": t, "zone": zone, "page": ln.page})
+                record_section(ln, t)
                 continue
             elif zone in ("appendix", "post_conclusion") and BIBLIOGRAPHY.fullmatch(t):
                 # Preserve the outer zone and the main reference list. Later
                 # headings may resume supplementary prose on this same page.
                 current_section = t
-                sections.append({"title": t, "zone": zone, "page": ln.page})
+                record_section(ln, t)
                 continue
             elif zone == "references" and re.match(r"^(?:[2-9]|1[0-5])\.?\s+[A-Z][a-z]", t) and len(ref_lines) < 5:
                 # False early References heading followed immediately by numbered main section (2..15, never year '2018.') -> recover!
                 zone = "main_core"
                 ref_start_page = None
                 current_section = t
-                sections.append({"title": t, "zone": zone, "page": ln.page})
+                record_section(ln, t)
                 continue
             elif zone == "references" and (APP_HEAD_RE.match(t) or re.match(r"^A\.?\s+[A-Z]", t) or APP_EXPLICIT_RE.match(t)):
                 zone = "appendix"
                 app_start_page = ln.page
                 current_section = t
-                sections.append({"title": t, "zone": zone, "page": ln.page})
+                record_section(ln, t)
                 continue
             elif zone in ("main_core", "post_conclusion") and POST_CONCL_RE.match(t) and seen_intro:
                 zone = "post_conclusion"
                 current_section = t
-                sections.append({"title": t, "zone": zone, "page": ln.page})
+                record_section(ln, t)
                 continue
             elif zone == "post_conclusion" and not POST_CONCL_RE.match(t) and not APP_EXPLICIT_RE.match(t) and not REF_HEAD_RE.match(t):
                 # Recover back to main_core on ANY genuine main section after early Limitations (numbered OR starred \section*{Results}!)
                 if re.match(r"^(?:\d+|[IVX]+)\.?\s+[A-Z]", t) or re.search(r"\b(?:results?|experiments?|evaluation|method|approach|analysis|discussion|conclusion|ablation)\b", t, re.I):
                     zone = "main_core"
                     current_section = t
-                    sections.append({"title": t, "zone": zone, "page": ln.page})
+                    record_section(ln, t)
                     continue
             elif zone in ("preamble", "abstract") and (
                 INTRO_UNNUM_RE.match(t)
@@ -1885,14 +1928,14 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
                 zone = "main_core"
                 seen_intro = True
                 current_section = t
-                sections.append({"title": t, "zone": zone, "page": ln.page})
+                record_section(ln, t)
                 continue
             elif zone == "main_core" and ln.page >= 5 and APP_EXPLICIT_RE.match(t) and not re.match(r"^\d+", t):
                 # Only enter pre-References appendix on an EXPLICIT "Appendix / Supplementary" heading (never "A Better Model"!)
                 zone = "appendix"
                 app_start_page = ln.page
                 current_section = t
-                sections.append({"title": t, "zone": zone, "page": ln.page})
+                record_section(ln, t)
                 continue
             elif zone in ("main_core", "post_conclusion") and (seen_intro or ln.page >= 2) and _matches_tex_appendix_heading(t):
                 # TeX-verified pre-References \appendix section (e.g. "A Instructions for participants" before References)
@@ -1900,28 +1943,28 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
                 if app_start_page is None:
                     app_start_page = ln.page
                 current_section = t
-                sections.append({"title": t, "zone": zone, "page": ln.page})
+                record_section(ln, t)
                 continue
             elif zone == "appendix" and ref_start_page is None and re.match(r"^(?:\d+|[IVX]+)\.?\s+[A-Z]", t) and not POST_CONCL_RE.match(t):
                 # False pre-reference appendix followed by numbered main sections -> recover cleanly!
                 zone = "main_core"
                 app_start_page = None
                 current_section = t
-                sections.append({"title": t, "zone": zone, "page": ln.page})
+                record_section(ln, t)
                 continue
             elif zone == "main_core":
                 current_section = t
-                sections.append({"title": t, "zone": zone, "page": ln.page})
+                record_section(ln, t)
                 continue
             elif zone == "appendix":
                 current_section = t
-                sections.append({"title": t, "zone": zone, "page": ln.page})
+                record_section(ln, t)
                 continue
             elif zone == "post_conclusion" and (APP_EXPLICIT_RE.match(t) or APP_HEAD_RE.match(t)):
                 zone = "appendix"
                 app_start_page = ln.page
                 current_section = t
-                sections.append({"title": t, "zone": zone, "page": ln.page})
+                record_section(ln, t)
                 continue
 
         # Also catch unnumbered TeX-verified \appendix \section*{...} headings (even without A/1 prefix)
@@ -1930,7 +1973,7 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
             if app_start_page is None:
                 app_start_page = ln.page
             current_section = t
-            sections.append({"title": t, "zone": zone, "page": ln.page})
+            record_section(ln, t)
             continue
 
         # Also catch Appendix starting right after References even if not bold-all (e.g. "7 APPENDIX", "\section*{\Large Appendix}", or "A Proofs")
@@ -1939,7 +1982,7 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
                 zone = "appendix"
                 app_start_page = ln.page
                 current_section = t
-                sections.append({"title": t, "zone": zone, "page": ln.page})
+                record_section(ln, t)
                 continue
 
         if zone == "preamble" and ln.page == 1:
@@ -2026,7 +2069,12 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
 
     # Compute exact typography/layout craftsmanship signals on main body
     main_core_lines = [ln for _, ln in zone_lines.get("main_core", [])]
-    main_core_end_page = max((ln.page for ln in main_core_lines), default=max(1, main_body_pages))
+    displays = _budget_displays(all_captions, all_tables, all_fig_regions, budget_boundary, is_two_col, W)
+    # Floats can occupy an entire page after the final paragraph.
+    last_prose_page = max((ln.page for ln in main_core_lines), default=0)
+    main_core_end_page = max(last_prose_page, max((obj.page for obj in displays), default=0))
+    if not main_core_end_page:
+        main_core_end_page = max(1, main_body_pages)
     main_core_end_page_lines = sum(1 for ln in main_core_lines if ln.page == main_core_end_page)
 
     # Parse integrity guard (closes silent empty-body / swallowed Section-1 bypass without penalizing long Appendices!)
@@ -2041,7 +2089,7 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
     non_app_raw_words = sum(
         len(l.text.split())
         for l in all_lines
-        if l.page < main_end_bound or (l.page == main_end_bound and main_core_end_page >= main_end_bound)
+        if l.page < main_end_bound or (l.page == main_end_bound and last_prose_page >= main_end_bound)
     )
     if main_words_chk < 250:
         parse_integrity_errors.append(
@@ -2061,8 +2109,7 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
 
     # 1. Exact bottom-line alignment gap on main_core_end_page (lines short of normal body bottom margin)
     bottom_gap_lines, column_fills = _last_page_usage(
-        main_core_lines, main_core_end_page, body_sz, is_two_col, W,
-        [*all_captions, *all_tables, *all_fig_regions],
+        main_core_lines, main_core_end_page, body_sz, is_two_col, W, displays,
     )
 
     # 2. Hyphen-broken 1-word paragraph tails, orphan headings, overfull hboxes, hyphen ladders, mid-page floats
@@ -2185,7 +2232,7 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
             })
 
     # Estimate the printed text block from long body lines across pages.
-    prose = [l for l in all_lines if l.page <= main_core_end_page and abs(l.dom_size - body_sz) < 0.55
+    prose = [l for l in all_lines if l.page <= last_prose_page and abs(l.dom_size - body_sz) < 0.55
              and len(l.text) >= 30 and l.x1 - l.x0 > 0.26 * W and 35 < l.y0 < l.y1 < H - 34]
     left = [l.x0 for l in prose if l.x0 < 0.24 * W]
     right = [l.x1 for l in prose if l.x1 > 0.76 * W]
@@ -2206,6 +2253,7 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
         citation_style=cite_style,
         main_body_pages=max(1, main_body_pages),
         main_core_end_page=main_core_end_page,
+        main_prose_end_page=last_prose_page or max(1, main_body_pages),
         last_main_page_bottom_gap_lines=bottom_gap_lines,
         last_main_column_fills=column_fills,
         ref_start_page=ref_start_page,

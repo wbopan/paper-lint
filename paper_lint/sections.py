@@ -7,6 +7,8 @@ from collections import defaultdict
 import numpy as np
 import pymupdf
 
+from .layout import prose_end_page
+
 RELATED = re.compile(
     r"\b(?:related works?|prior works?|background and related|literature review)\b", re.IGNORECASE
 )
@@ -102,7 +104,7 @@ def continuation(a, b):
 def footnotes(paper):
     """Count marked notes below short separator rules, excluding author blocks."""
     with pymupdf.open(paper.path) as doc:
-        for i in range(paper.main_core_end_page):
+        for i in range(prose_end_page(paper)):
             page = doc[i]
             h = page.rect.height
             rules = {

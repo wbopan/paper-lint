@@ -15,7 +15,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from ..layout import prefix, spot_blocks, spot_prose, prose_ending, first_mentions
+from ..layout import prose_end_page, prefix, spot_blocks, spot_prose, prose_ending, first_mentions
 from ..pdf_parser import ParsedPaper, find_truncated_dot_abbrs
 from ..tex_utils import REAL_CITE_CMD_RE, TexProject, check_tex_pdf_consistency, load_tex_project, parse_xparse_argspec
 from ..writing_lint.stats import find_acronyms_and_definitions
@@ -219,7 +219,7 @@ def run_zlab_checks(
         share_str = ", ".join(f"{k}: {w}w ({w/tot_main_w*100:.0f}%)" for k, w in sec_word_shares.items())
         _add(
             findings, "S.5", "Length/Budget", "INFO",
-            f"Main-body section length budget ({tot_main_w}w across {parsed.main_core_end_page} main-core pages): {share_str}.",
+            f"Main-body section length budget ({tot_main_w}w across {prose_end_page(parsed)} main-core pages): {share_str}.",
             location="Main body",
         )
         for p_sec in parsed.sections:
@@ -267,7 +267,7 @@ def run_zlab_checks(
             details.append("other sections share this page")
         # A separate bibliography leaves the page budget easier to assess.
         # Across 84 such papers, P15 page fill and P25 final-column fill
-        # are both about 81%. With no closing material, P15 is about 98%.
+        # are both about 82%. With no closing material, P15 is about 98%.
         short = page_limit is not None and end_pg < page_limit
         reach = min(page_fill, fills[-1]) if page_fill is not None else None
         if short or (reach is not None and reach < 0.80 and (page_limit is not None or not shared)):
@@ -1102,7 +1102,7 @@ def run_zlab_checks(
         )
 
     no_vis_run = []
-    for pg in range(1, parsed.main_core_end_page + 1):
+    for pg in range(1, prose_end_page(parsed) + 1):
         has_vis = (parsed.page_figure_counts.get(pg, 0) + parsed.page_table_counts.get(pg, 0)) > 0
         if not has_vis:
             no_vis_run.append(pg)
