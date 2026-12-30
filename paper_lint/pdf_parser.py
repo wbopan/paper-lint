@@ -41,6 +41,7 @@ CAPTION_START_RE = re.compile(
 SECTION_HEAD_RE = re.compile(r"^(\d+(?:\.\d+)*|[IVX]+\.?|[A-Z](?:\.\d+)*)\.?\s+([A-Z0-9].{1,120})$")
 INTRO_UNNUM_RE = re.compile(r"^(?:(?:1|I)\.?\s+)?Introduction\s*$", re.I)
 REF_HEAD_RE = re.compile(r"^(?:(?:\d+\.?\s+)?)(References|Bibliography)\s*$", re.I)
+NUMBERED_ENTRY_RE = re.compile(r"^\[(\d{1,3})\]\s+\S")
 APP_EXPLICIT_RE = re.compile(
     r"^(?:(?:\d+\.?\s+)?(?:Appendix|Appendices|Supplementary\s+Materials?|Supplemental\s+Materials?))(?:\s+.*|\s*[:.\-].*)?$",
     re.I,
@@ -266,6 +267,7 @@ class ParsedPaper:
     text_frame: tuple[float, float] | None = None
     reference_boxes: dict = dataclasses.field(default_factory=dict)
     footnotes: list[NoteLines] = dataclasses.field(default_factory=list)
+    supplementary_ref_numbers: set[int] = dataclasses.field(default_factory=set)
 
 
 def is_mono_span(span: dict) -> bool:
@@ -1102,7 +1104,12 @@ def find_table_and_figure_regions(
                 fx0, fx1 = 25.0, W - 25.0
             else:
                 fx0, fx1 = max(25.0, cx0 - 16.0), min(W - 25.0, cx1 + 16.0)
-        top_y = 40.0
+        # Do not grow a figure crop back through a bibliography. Even
+        # single-line entries and intervening prose can precede the float.
+        bib_bottom = max((b["rect"].y1 for b in blocks_info
+                          if b["rect"].y1 < cy0 and b["rect"].x1 > fx0 and b["rect"].x0 < fx1
+                          and BIBLIOGRAPHY.fullmatch(b["first_line"])), default=None)
+        top_y = bib_bottom or 40.0
         for bi in blocks_info:
             br = bi["rect"]
             if br.y1 > cy0 - 2 or br.y1 <= top_y:
@@ -1112,6 +1119,8 @@ def find_table_and_figure_regions(
             if bi["n_lines"] >= 2 and abs(bi["size"] - body_sz) <= 1.0 and (br.width > 0.55 * (fx1 - fx0)) and len(bi["text"]) > 100:
                 top_y = max(top_y, br.y1)
             elif CAPTION_START_RE.match(bi["text"]):
+                top_y = max(top_y, br.y1)
+            elif bib_bottom and (NUMBERED_ENTRY_RE.match(bi["text"]) or body_block(bi)):
                 top_y = max(top_y, br.y1)
         frect = pymupdf.Rect(fx0, top_y + 1, fx1, cy0 - 1)
         has_gfx = False
@@ -1389,14 +1398,14 @@ def count_references_from_lines(ref_lines: list[CleanLine], is_two_col: bool, pa
     # Check numbered style: [1], [2], ...
     bracket_nums = []
     for ln in ref_lines:
-        m = re.match(r"^\[(\d{1,3})\]\s+\S", ln.text)
+        m = NUMBERED_ENTRY_RE.match(ln.text)
         if m:
             bracket_nums.append(int(m.group(1)))
     if len(bracket_nums) >= 8:
         entries_list: list[str] = []
         cur: list[str] = []
         for ln in ref_lines:
-            if re.match(r"^\[(\d{1,3})\]\s+\S", ln.text):
+            if NUMBERED_ENTRY_RE.match(ln.text):
                 if cur:
                     entries_list.append(" ".join(cur))
                 cur = [ln.text]
@@ -1640,6 +1649,7 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
     sections: list[dict[str, Any]] = []
     zone_lines: dict[str, list[tuple[str, CleanLine]]] = collections.defaultdict(list)
     ref_lines: list[CleanLine] = []
+    supplementary_ref_numbers: set[int] = set()
     ref_start_page: int | None = None
     app_start_page: int | None = None
     seen_intro = False
@@ -1835,6 +1845,10 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
         elif zone in ("abstract", "main_core", "post_conclusion", "appendix"):
             if not BIBLIOGRAPHY.fullmatch(current_section.strip()):
                 note_candidates.append((zone, ln))
+            elif zone == "appendix" and (entry := NUMBERED_ENTRY_RE.match(t)):
+                # A second list can be short and non-contiguous. Preserve
+                # only printed labels without extending the main bibliography.
+                supplementary_ref_numbers.add(int(entry[1]))
             if not is_display_math_or_noise(ln, body_sz, H):
                 zone_lines[zone].append((current_section, ln))
             elif zone == "main_core":
@@ -2112,6 +2126,7 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
         parse_integrity_errors=parse_integrity_errors,
         main_core_end_page_lines=main_core_end_page_lines,
         ref_numbers=ref_numbers,
+        supplementary_ref_numbers=supplementary_ref_numbers,
         dropped_small_prose_words=dropped_small_prose_words,
     )
 

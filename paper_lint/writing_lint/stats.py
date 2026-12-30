@@ -1132,6 +1132,9 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
     _rw_head_re = re.compile(r"\b(?:related\s+works?|prior\s+works?|background\s+and\s+related|literature\s+review)\b", re.I)
     _max_ref = paper.n_references if paper.n_references >= 5 else 120
     _valid_ref_nums = paper.ref_numbers if (paper.ref_numbers and len(paper.ref_numbers) >= 8) else set()
+    # Keep the existing count fallback for an unnumbered primary list.
+    # Supplementary lists can have gaps or restart their numbering.
+    appendix_numbers = (_valid_ref_nums or set(range(1, paper.n_references + 1))) | paper.supplementary_ref_numbers
     _num_ev, _ay_ev = [], []
     # Keep each population independent. Caption and supplement citations
     # must never change the main prose denominator or its strict decision.
@@ -1168,7 +1171,10 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
                         ok_b = False
                 if ok_b and ids:
                     for k_id in ids:
-                        is_oor = (paper.n_references >= 5 and k_id > _max_ref) or (bool(_valid_ref_nums) and k_id not in _valid_ref_nums)
+                        if p.zone == "appendix" and paper.n_references >= 5:
+                            is_oor = k_id not in appendix_numbers
+                        else:
+                            is_oor = (paper.n_references >= 5 and k_id > _max_ref) or (bool(_valid_ref_nums) and k_id not in _valid_ref_nums)
                         if is_oor and _is_rnd:
                             continue
                         citation_totals[scope] += 1
@@ -1592,12 +1598,15 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
                 continue
             zone, caption = scope
             source = ZONES[zone] + (" captions" if caption else " prose")
+            bibliography = f"the parsed bibliography ({paper.n_references} unique entries)"
+            if zone == "appendix" and paper.supplementary_ref_numbers:
+                bibliography = "the main or supplementary bibliography"
             degenerate_prose_flags.append({
                 "rule": "IN.invalid_cites" if invalid else "C.out_of_range",
                 "severity": "FAIL" if invalid else "WARN",
                 "confirmed": invalid and bool(_valid_ref_nums),
                 "location": ", ".join(entries),
-                "message": f"{source}: {missing}/{total} numbered citations do not exist in the parsed bibliography ({paper.n_references} unique entries).",
+                "message": f"{source}: {missing}/{total} numbered citations do not exist in {bibliography}.",
             })
     if paper.n_references >= 15 and len(_cite_ev) >= 10 and _unique_cited_n <= 3:
         degenerate_prose_flags.append({

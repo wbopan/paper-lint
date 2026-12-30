@@ -562,7 +562,15 @@ def test_single_column_proofs_after_two_column_body():
     ]
 
 
-def numbered_paper(path, main, extra, bibliography=None, captions=0):
+def numbered_paper(
+    path,
+    main,
+    extra,
+    bibliography=None,
+    captions=0,
+    labels=range(11, 16),
+    caption_cites="",
+):
     with pm.open() as doc:
 
         def heading(name, y=65):
@@ -596,9 +604,9 @@ def numbered_paper(path, main, extra, bibliography=None, captions=0):
         )
         if bibliography:
             heading(bibliography, 140)
-            for i in range(5):
+            for i, label in enumerate(labels):
                 line(
-                    f"[{11 + i}] Additional survey records {i}. Section ?? in order to compare rates.",
+                    f"[{label}] Additional survey records {i}. Section ?? in order to compare rates.",
                     165 + i * 17,
                 )
             heading("C Details", 277)
@@ -606,6 +614,9 @@ def numbered_paper(path, main, extra, bibliography=None, captions=0):
                 "Here we present the supporting analysis in order to clarify our approach.",
                 310,
             )
+        if caption_cites:
+            page.draw_rect((60, 350, 410, 410))
+            line(f"Figure 1: An earlier analysis {caption_cites} of trip rates.", 430)
         for i in range(captions):
             page.draw_rect((60, 130 + i * 110, 410, 190 + i * 110))
             line(
@@ -664,10 +675,12 @@ def test_supplementary_reference_boundaries(tmp_path, title):
     )
 
 
-def test_caption_rating_and_reference_builder(tmp_path):
+def test_caption_rating_and_reference_builder(tmp_path, monkeypatch):
     import json
     from paper_lint.checks import semantic_checks
     from paper_lint.semantic_lint import run, read_reference
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     from scripts.build_ref_stats import _parse_one
 
     path = tmp_path / "caps.pdf"
@@ -691,3 +704,62 @@ def test_caption_rating_and_reference_builder(tmp_path):
     assert row["status"] == "Good" and result["main_caption_stack_count"] == 0
     assert row["where"].count("Appendix") == 5
     assert all(f"Figure {i} p.3" in row["where"] for i in range(1, 6))
+
+
+@pytest.mark.parametrize(
+    "extra,missing,confirmed",
+    [
+        ("[1, 5, 11, 13, 15]", (), False),
+        ("[11, 13, 15, 44, 45]", (44, 45), False),
+        ("[11-15]", (12, 14), False),
+        ("[41-45]", (41, 42, 43, 44, 45), True),
+    ],
+)
+def test_supplementary_citations_and_gaps(tmp_path, extra, missing, confirmed):
+    paper = numbered_paper(
+        tmp_path / "refs.pdf",
+        "[1, 2, 3]",
+        extra,
+        "B Supplementary References",
+        labels=[11, 13, 15],
+        caption_cites=extra,
+    )
+    assert paper.supplementary_ref_numbers == {11, 13, 15}
+    assert any(p.section == "C Details" and "supporting analysis" in p.text for p in spot_blocks(paper))
+    assert not any("Additional survey records" in p.text for p in spot_blocks(paper))
+    assert paper.n_references == 10 and paper.ref_numbers == set(range(1, 11))
+    assert (
+        len(paper.ref_entries) == 10
+        and "Additional survey records" not in paper.ref_raw_text
+    )
+    assert any(c.zone == "appendix" and extra in c.text for c in paper.captions)
+    result = extract_text_metrics(paper)
+    assert result["metrics"]["total_references"] == 10
+    flags = [
+        f
+        for f in result["evidence"]["degenerate_prose_flags"]
+        if f["rule"] in {"IN.invalid_cites", "C.out_of_range"}
+    ]
+    assert len(flags) == (2 if missing else 0)
+    for item, kind in zip(flags, ("prose", "captions")):
+        assert f"Appendix {kind}: {len(missing)}/5" in item["message"]
+        assert item["location"] == ", ".join(f"Appendix · p.3 [{n}]" for n in missing)
+        assert item["confirmed"] is confirmed
+
+
+def test_supplement_never_validates_main_citations(tmp_path):
+    paper = numbered_paper(
+        tmp_path / "independent.pdf",
+        "[11, 12, 13]",
+        "[11-15]",
+        "B Supplementary References",
+        caption_cites="[11-15]",
+    )
+    flags = [
+        f
+        for f in extract_text_metrics(paper)["evidence"]["degenerate_prose_flags"]
+        if f["rule"] == "IN.invalid_cites"
+    ]
+    assert len(flags) == 1 and flags[0]["confirmed"]
+    assert flags[0]["message"].startswith("Main prose: 3/3")
+    assert flags[0]["location"] == "p.1 [11], p.1 [12], p.1 [13]"
