@@ -252,3 +252,59 @@ def test_short_figure_caption_column_usage(tmp_path, graphic, x0, x1, bottom, co
     row = rows(paper, page_limit=5)["SUB.1"]
     assert row["status"] == ("Good" if all(columns) and bottom == 704 else "Needs Revision")
     assert not row["blocks_gate"]
+
+
+@pytest.mark.parametrize("graphic", ["frame", "image"])
+@pytest.mark.parametrize("layout,expected", [
+    ("crop-left", (1., 0.)), ("crop-right", (0., 1.)),
+    ("touching", (1., 1.)), ("gutter", (1., 1.)),
+    ("shared-short", (.625, .625)), ("independent", (1., .625)),
+])
+def test_visible_figure_panels(tmp_path, graphic, layout, expected):
+    path = tmp_path / "panels.pdf"
+    budget_pdf(path)
+    with pm.open(path) as doc:
+        page = doc.new_page(pno=4, width=600, height=800)
+
+        def panel(x0, x1, bottom, crop=None):
+            box = pm.Rect(x0, 92, x1, bottom - 25)
+            if graphic == "image":
+                pix = pm.Pixmap(pm.csRGB, pm.IRect(0, 0, 40, 50), False)
+                pix.clear_with(120)
+                page.insert_image(box, pixmap=pix, keep_proportion=False)
+            else:
+                page.draw_rect(box)
+            if crop is not None:
+                # Clip the wide source with an ordinary PDF graphics state.
+                key = page.get_contents()[-1]
+                clip = f"q {crop} 100 220 640 re W n\n".encode()
+                doc.update_stream(key, clip + doc.xref_stream(key) + b"\nQ\n")
+
+        def caption(center, bottom, number=1):
+            text = f"Figure {number}: Rainfall by region."
+            start = center - pm.get_text_length(text, fontsize=10) / 2
+            page.insert_text((start, bottom), text, fontsize=10)
+
+        if layout.startswith("crop"):
+            left = 60 if layout == "crop-left" else 320
+            panel(60, 540, 704, crop=left)
+            caption(left + 110, 704)
+        elif layout == "independent":
+            panel(60, 280, 704)
+            panel(320, 540, 460)
+            caption(170, 704)
+            caption(430, 460, 2)
+        else:
+            gap = 0 if layout == "touching" else 7
+            bottom = 460 if layout == "shared-short" else 704
+            panel(60, 300 - gap / 2, bottom)
+            panel(300 + gap / 2, 540, bottom)
+            caption(300, bottom)
+        doc.saveIncr()
+
+    paper = parse_paper_pdf(path)
+    assert paper.is_two_col and paper.main_core_end_page == 5
+    assert paper.last_main_column_fills == pytest.approx(expected, abs=.01)
+    row = rows(paper, page_limit=5)["SUB.1"]
+    assert row["status"] == ("Good" if min(expected) == 1 else "Needs Revision")
+    assert not row["blocks_gate"]

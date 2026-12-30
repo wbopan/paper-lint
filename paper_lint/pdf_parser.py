@@ -702,6 +702,22 @@ def _caption_rows(lines):
     return texts, widths, all(is_mono_span(s) for s in rows[-1][1])
 
 
+def _figure_frames(page, body_sz, graphics):
+    """Keep image and path extents, joining the separate rules of a TeX frame."""
+    frames, edges = [], []
+    max_height = 0.9 * page.rect.height
+    for image, bounds in graphics:
+        rect = pymupdf.Rect(bounds)
+        if body_sz < rect.height < max_height and rect.width > body_sz:
+            frames.append(rect)
+        elif not image and max(rect.width, rect.height) > body_sz and rect.height < max_height:
+            edges.append({"rect": rect})
+    if edges:
+        frames.extend(r for r in page.cluster_drawings(drawings=edges)
+                      if body_sz < r.height < max_height and r.width > body_sz)
+    return frames
+
+
 def find_table_and_figure_regions(
     page: pymupdf.Page,
     body_sz: float,
@@ -1114,23 +1130,12 @@ def find_table_and_figure_regions(
                 and b["text"].endswith((".", "!", "?"))
                 and any(c.isalpha() for c in b["text"]))
 
-    if check_bib or (fig_caps and (is_two_col or any(sentence_block(b) for b in blocks_info))):
-        # A float can immediately follow the last entry without a new
-        # section heading. Its enclosed labels are not bibliography entries.
-        # TeX can paint each side of a frame as a separate rule. Join
-        # touching edges without expanding every curve in a dense plot.
-        edges = []
-        for op, bounds in page.get_bboxlog():
-            if op not in ("stroke-path", "fill-image", "fill-path"):
-                continue
-            rect = pymupdf.Rect(bounds)
-            if body_sz < rect.height < 0.9 * H and rect.width > body_sz:
-                frames.append(rect)
-            elif op != "fill-image" and max(rect.width, rect.height) > body_sz and rect.height < 0.9 * H:
-                edges.append({"rect": rect})
-        if edges:
-            frames.extend(r for r in page.cluster_drawings(drawings=edges)
-                          if body_sz < r.height < 0.9 * H and r.width > body_sz)
+    if check_bib or (fig_caps and any(sentence_block(b) for b in blocks_info)):
+        # Keep the original figure text masks independent of page budgeting.
+        frames = _figure_frames(page, body_sz, (
+            (op == "fill-image", bounds) for op, bounds in page.get_bboxlog()
+            if op in ("stroke-path", "fill-image", "fill-path")
+        ))
     if check_bib:
         for ln in extract_clean_lines(page, body_sz, is_two_col, exclude_rects, page_td=td):
             heading = is_section_heading_line(ln, body_sz)
@@ -1171,10 +1176,6 @@ def find_table_and_figure_regions(
             and 0 <= cy0 - r.y1 <= 3 * body_sz and r.x0 < cx1 and r.x1 > cx0
         ), key=lambda r: (r.y0, -r.width), default=None)
         if frame is not None:
-            # A short caption below a spanning figure can be narrower than
-            # one column. Use the adjacent frame or image for page usage,
-            # keeping the text mask used for calibrated figure metrics.
-            fc.spans_columns = is_two_col and frame.x0 < mid - 20 and frame.x1 > mid + 20
             labels = [b["rect"] for b in blocks_info
                       if frame.y0 < b["rect"].y1 <= cy0 - 2
                       and b["rect"].x1 >= fx0 + 10 and b["rect"].x0 <= fx1 - 10]
@@ -1648,6 +1649,41 @@ def _budget_displays(
     ]
 
 
+def _visible_graphics(page):
+    # The structured text device applies PDF clipping to the block bounds.
+    # The paint log and get_image_info() report the entire source image.
+    vectors = getattr(pymupdf, "TEXT_COLLECT_VECTORS", 0)
+    for block in page.get_text("blocks", flags=pymupdf.TEXTFLAGS_DICT | vectors):
+        if block[6] in (1, 3):
+            yield block[6] == 1, block[:4]
+    if not vectors:
+        # Older MuPDF versions expose clipped paths only via the display list.
+        clips = {}
+        for path in page.get_cdrawings(extended=True):
+            level = path["level"]
+            clips = {k: r for k, r in clips.items() if k < level}
+            if path["type"] == "clip":
+                clips[level] = path["scissor"]
+            elif "rect" in path:
+                rect = pymupdf.Rect(path["rect"])
+                for clip in clips.values():
+                    rect &= clip
+                if rect.is_valid:
+                    yield False, rect
+
+
+def _mark_spanning_figures(page, captions, body_size):
+    """Measure panels sharing a bottom caption on the last two-column page."""
+    frames = _figure_frames(page, body_size, _visible_graphics(page))
+    mid = page.rect.width / 2
+    for cap in captions:
+        x0, y0, x1, _ = cap.bbox
+        panels = [r for r in frames if r.height >= 25 and 0 <= y0 - r.y1 <= 3 * body_size
+                  and r.x0 < x1 and r.x1 > x0]
+        cap.spans_columns = (any(r.x0 < mid - 20 for r in panels)
+                             and any(r.x1 > mid + 20 for r in panels))
+
+
 def _last_page_usage(
     lines: list[CleanLine], end_page: int, body_size: float, two_col: bool,
     width: float, displays: list[CaptionItem | TableItem | FigureRegion],
@@ -1782,8 +1818,6 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
         for im in pg.get_image_info():
             used_area += pymupdf.Rect(im["bbox"]).get_area()
         page_ws_frac[pno + 1] = max(0.0, 1.0 - min(1.0, used_area / (W * H * 0.78)))
-
-    doc.close()
 
     # Walk lines to assign zones: preamble -> abstract -> main_core -> post_conclusion -> references -> appendix
     zone = "preamble"
@@ -2081,6 +2115,12 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
     main_core_end_page = max(last_prose_page, max((obj.page for obj in displays), default=0))
     if not main_core_end_page:
         main_core_end_page = max(1, main_body_pages)
+    if is_two_col:
+        final_figures = [c for c in displays if isinstance(c, CaptionItem)
+                         and c.kind == "figure" and c.page == main_core_end_page]
+        if final_figures:
+            _mark_spanning_figures(doc[main_core_end_page - 1], final_figures, body_sz)
+    doc.close()
     main_core_end_page_lines = sum(1 for ln in main_core_lines if ln.page == main_core_end_page)
 
     # Parse integrity guard (closes silent empty-body / swallowed Section-1 bypass without penalizing long Appendices!)
