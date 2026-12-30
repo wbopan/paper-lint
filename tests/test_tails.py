@@ -105,3 +105,49 @@ def test_all_split_endings_are_visible(tmp_path):
     for key in ("LA.1a", "LA.1b"):
         assert rows[key]["priority"] == "Mid" and not rows[key]["blocks_gate"]
         assert rows[key]["where"].count("Table 1 caption") == 6
+
+
+def test_appendix_bibliography_and_wrapped_contacts(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+
+    def heading(y, text):
+        page.insert_text((70, y), text, fontsize=14, fontname="hebo")
+
+    def lines(y, *texts, size=11):
+        for i, line in enumerate(texts):
+            page.insert_text((70, y + i * (size + 2)), line, fontsize=size)
+
+    heading(85, "1 Introduction")
+    for y in (110, 190, 270):
+        lines(y, "We investigate the relationship between the two variables in each sample.",
+              "The results are consistent across all experimental conditions in the study.",
+              "We give the full experimental design in a separate document.")
+    lines(605, "1 We make all data available online.",
+          "The files can be found at https://example.org/download/", "methods.", size=9)
+    lines(660, "2 Please direct all inquiries about the evaluation",
+          "to our team at " + "@".join(("info", "example.")), "org.", size=9)
+    lines(715, "3 Our website is https://example.org/.",
+          "See the repository for the detailed pro-", "tocol.", size=9)
+    page = doc.new_page()
+    heading(85, "References")
+    lines(110, "An overview of recent methods in social science.",
+          "Proceedings of the Conference on Statistical", "Analysis.")
+    page = doc.new_page()
+    heading(85, "Appendix")
+    lines(110, "We describe the approach in the following section.",
+          "We compare two different groups of", "participants.")
+    heading(180, "Bibliography")
+    lines(210, "Some additional results from a recent survey.",
+          "Journal of Computational Lin-", "guistics.")
+    path = tmp_path / "references.pdf"
+    doc.save(path)
+    doc.close()
+    paper = parse_paper_pdf(path)
+    entry, = [p for p in paper.paragraphs if p.last_line_text == "guistics."]
+    assert entry.zone == "appendix" and entry.section == "Bibliography"
+    assert len(paper.footnotes) == 3
+    assert sorted(q for _, _, q, _ in tail_findings(paper)) == ["participants.", "pro- / tocol.", "tocol."]
+    for title in ("References", "Appendix References", "A.2 Bibliography", "Appendix B: References"):
+        assert not short_tail(replace(entry, section=title))
+    assert short_tail(replace(entry, section="A.2 Cross References in Text"))

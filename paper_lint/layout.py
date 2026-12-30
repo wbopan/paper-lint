@@ -32,6 +32,13 @@ def _short(words, widths):
     return 0 < widths[-1] < body / 4
 
 
+BIBLIOGRAPHY = re.compile(
+    r"(?:Appendix\b[\s.:–-]*)?(?:(?:[A-Z]|\d+)(?:\.\d+)*[\s.:–-]+)?"
+    r"(?:References|Bibliography)[.:]?", re.I
+)
+CONTACT_END = re.compile(r"(?:https?://|www\.|[\w.+-]+@)\S*$", re.I)
+
+
 def _prose(previous, tail):
     # Display fragments, table labels and bibliography continuations can
     # survive paragraph reconstruction. Look for connected prose locally.
@@ -41,12 +48,16 @@ def _prose(previous, tail):
         return False
     if re.search(r"(?:19|20)\d{2}[a-z]?\)+[.,;:]?$", tail):
         return False
+    # A line break can leave just the final path component or TLD.
+    if len(tail.split()) == 1 and CONTACT_END.search(previous.rstrip()):
+        return False
     return bool(re.search(r"\b[A-Za-z]{2,}\s+[A-Za-z]{2,}\b", previous))
 
 
 def _eligible(p):
     previous = p.line_texts[-2] if len(p.line_texts) >= 2 else p.text
     return (p.zone in ZONES and not p.non_prose_tail and not p.is_list_item
+            and not BIBLIOGRAPHY.fullmatch(p.section.strip())
             and not re.match(r"^(?:[•●▪◦□☐✓✔]|\(?(?:\d{1,2}|[a-zA-Z]|[ivxIVX]+)\)\s|\[\d+\]\s)", p.text)
             and _prose(previous, p.last_line_text))
 
