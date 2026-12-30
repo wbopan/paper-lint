@@ -849,3 +849,66 @@ def test_numbered_figure_labels(tmp_path, label, size, layout):
     assert fonts[0]["minimum"] == 4 and "Small sample label" in fonts[0]["text"]
     expected = {"continued": set(range(11, 16)), "after_list": {11}}
     assert paper.supplementary_ref_numbers == expected.get(layout, set())
+
+
+@pytest.mark.parametrize("last_on_previous_page", [39, 43, 44])
+@pytest.mark.parametrize(
+    "label,cites,missing",
+    [
+        ("[45] Input", "[45, 46, 47]", True),
+        ("(45) Input", "[45, 46, 47]", True),
+        ("[1] Earlier work", "[42, 43, 44]", False),
+    ],
+)
+def test_segmented_frame_after_bibliography(
+    tmp_path, last_on_previous_page, label, cites, missing
+):
+    source = tmp_path / "source.pdf"
+    target = tmp_path / "frame.pdf"
+    numbered_paper(source, "[1, 2, 3]", cites)
+    with pm.open(source) as doc:
+        page = doc[-1]
+        page.insert_text((55, 145), "Supplementary References", fontname="hebo", fontsize=14)
+        for n in range(11, 45):
+            if n == last_on_previous_page + 1:
+                page = doc.new_page()
+            y = 170 + (n - 11) * 17 if n <= last_on_previous_page else 75 + (n - 40) * 17
+            page.insert_text((55, y), f"[{n}] Trip lengths in region {n}. Survey, 2020.", fontsize=10)
+        if last_on_previous_page == 44:
+            page = doc.new_page()
+            page.insert_text((55, 75), "B Results", fontname="hebo", fontsize=14)
+            page.insert_text(
+                (55, 100), "We measure the changes in trip duration across the study regions.",
+                fontsize=10,
+            )
+        # A TeX frame can be four separate paths with no enclosing rectangle.
+        corners = [(180, 180), (410, 180), (410, 270), (180, 270), (180, 180)]
+        for start, end in zip(corners, corners[1:]):
+            page.draw_line(start, end, width=0.4)
+        page.insert_text((195, 200), "Sample groups", fontsize=4)
+        page.insert_text((195, 225), label, fontsize=10)
+        page.insert_text((315, 253), "Survey data", fontsize=10)
+        page.insert_text(
+            (70, 295),
+            "Figure 1: Prior measurements of travel times for the study regions [42, 43, 44].",
+            fontsize=10,
+        )
+        doc.save(target)
+
+    paper = parse_paper_pdf(target)
+    assert paper.ref_numbers == set(range(1, 11))
+    assert paper.supplementary_ref_numbers == set(range(11, 45))
+    if last_on_previous_page == 44:
+        assert any("changes in trip duration" in b.text for b in spot_blocks(paper))
+        assert "changes in trip duration" in " ".join(prepare(paper, supplement=True)[0])
+    flags = [
+        f for f in extract_text_metrics(paper)["evidence"]["degenerate_prose_flags"]
+        if f["rule"] in {"IN.invalid_cites", "C.out_of_range"}
+    ]
+    assert len(flags) == int(missing)
+    if missing:
+        assert flags[0]["rule"] == "IN.invalid_cites" and flags[0]["confirmed"]
+        assert "Appendix prose: 3/3" in flags[0]["message"]
+    _, fonts = measure_labels(paper)
+    assert len(fonts) == 1 and fonts[0]["minimum"] == 4
+    assert fonts[0]["text"] == "Sample groups" and fonts[0]["zone"] == "appendix"

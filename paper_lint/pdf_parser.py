@@ -1104,9 +1104,20 @@ def find_table_and_figure_regions(
     )):
         # A float can immediately follow the last entry without a new
         # section heading. Its enclosed labels are not bibliography entries.
-        frames = [pymupdf.Rect(box) for op, box in page.get_bboxlog()
-                  if op in ("stroke-path", "fill-image", "fill-path")
-                  and body_sz < box[3] - box[1] < 0.9 * H]
+        # TeX can paint each side of a frame as a separate rule. Join
+        # touching edges without expanding every curve in a dense plot.
+        edges = []
+        for op, bounds in page.get_bboxlog():
+            if op not in ("stroke-path", "fill-image", "fill-path"):
+                continue
+            rect = pymupdf.Rect(bounds)
+            if body_sz < rect.height < 0.9 * H and rect.width > body_sz:
+                frames.append(rect)
+            elif op != "fill-image" and max(rect.width, rect.height) > body_sz:
+                edges.append({"rect": rect})
+        if edges:
+            frames.extend(r for r in page.cluster_drawings(drawings=edges)
+                          if body_sz < r.height < 0.9 * H and r.width > body_sz)
         for ln in extract_clean_lines(page, body_sz, is_two_col, exclude_rects, page_td=td):
             heading = is_section_heading_line(ln, body_sz)
             if not heading and not (in_bibliography and NUMBERED_ENTRY_RE.match(ln.text)):
@@ -1114,10 +1125,12 @@ def find_table_and_figure_regions(
             box = pymupdf.Rect(ln.x0, ln.y0, ln.x1, ln.y1)
             if any(frame.contains(box) for frame in frames):
                 continue
+            # Keep the heading that ends a list as a boundary, even if
+            # all its entries were on the previous page.
+            if in_bibliography or BIBLIOGRAPHY.fullmatch(ln.text):
+                bib_marks.append(box)
             if heading:
                 in_bibliography = bool(BIBLIOGRAPHY.fullmatch(ln.text))
-            if in_bibliography:
-                bib_marks.append(box)
     for fc in fig_caps:
         cx0, cy0, cx1, cy1 = fc.bbox
         if is_two_col:
