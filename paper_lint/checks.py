@@ -304,7 +304,7 @@ def findings(result, paper):
             f["status"] == "RASTER_ONLY" and f["rel_path"] in x["message"] for f in fig["figures"]
         ):
             continue
-        if x["severity"] != "INFO" or x["rule"] == "F.4":
+        if x["severity"] != "INFO" or x["rule"] in {"F.4", "C.6"}:
             yield x
     for x in result["layout_findings"]:
         if x["rule"] == "FG.raster_wrapped" and fig["status"] != "PDF_ONLY_PARTIAL":
@@ -364,8 +364,8 @@ def fixed_checks(result, paper):
         category = x.get("category", "Integrity")
         why = x.get("why") or REASONS.get(category, REASONS["Integrity"])
         seen = {}
-        for item in sorted(items, key=lambda r: (not r["blocks_gate"], r["severity"] != "FAIL")):
-            if item["severity"] == "INFO" and status != GOOD:
+        for item in sorted(items, key=lambda r: (not r["blocks_gate"], ("FAIL", "WARN", "INFO").index(r["severity"]))):
+            if item["severity"] == "INFO" and status != GOOD and key != "C.6":
                 continue
             loc = item.get("location") or ""
             if key.startswith("FG."):
@@ -382,6 +382,8 @@ def fixed_checks(result, paper):
                 loc = (loc + " **" + quote + "**").strip()
             loc = loc or f"pp.1–{paper.main_core_end_page}"
             msg = item["message"]
+            if key == "C.6" and item["severity"] == "INFO":
+                msg = "For reference only. " + msg
             if item.get("value") and item.get("percentile"):
                 msg = ", ".join(
                     f"{k.replace('_', ' ')} {v:g} (P{item['percentile'][k]:.1f})"
@@ -431,15 +433,16 @@ def fixed_checks(result, paper):
 
 def semantic_checks(sem, refs):
     hits = sem["caption_hits"]
-    status, criterion = band(len(hits), refs["caption_stacks"], upper=True, tight=True)
+    main_count = sem["main_caption_stack_count"]
+    status, criterion = band(main_count, refs["caption_stacks"], upper=True, tight=True)
     yield check(
         "semantic_caption_noun_stack",
         "Compound nouns in captions",
         STATUS[status],
-        f"{counted(hits, 'stack')} of ≥4 components",
+        f"Stacks of ≥4 components · main {main_count} · appendix {len(hits) - main_count}",
         "Readers may need to unpack several modifiers to identify the subject.",
         " · ".join(hits) or "Figure and table captions",
-        criterion,
+        "Main captions only · " + criterion,
     )
     titles = {
         "spacy_passive_pct": "Passive verbs",

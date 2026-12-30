@@ -25,7 +25,7 @@ from typing import Any
 
 import numpy as np
 
-from ..layout import prefix, spot_blocks, spot_prose
+from ..layout import ZONES, prefix, spot_blocks, spot_prose
 from ..pdf_parser import Paragraph, ParsedPaper, find_truncated_dot_abbrs
 from .word_lm import compute_echo_delta_pct, tokenize_lm_sentence
 
@@ -1133,11 +1133,13 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
     _max_ref = paper.n_references if paper.n_references >= 5 else 120
     _valid_ref_nums = paper.ref_numbers if (paper.ref_numbers and len(paper.ref_numbers) >= 8) else set()
     _num_ev, _ay_ev = [], []
-    out_of_range_cites = 0
-    absent_entries = []
+    # Keep each population independent. Caption and supplement citations
+    # must never change the main prose denominator or its strict decision.
+    citation_totals = collections.Counter()
+    absent_entries = collections.defaultdict(list)
     _num_patterns = [(_num_br_re, False)] + ([(_num_round_re, True)] if natbib_num_style == "round" else [])
-    extra_valid = 0
     for p in spot_blocks(paper):
+        scope = (p.zone, getattr(p, "caption", False))
         psec = p.section or "0"
         ptxt = p.text or ""
         for _pat_n, _is_rnd in _num_patterns:
@@ -1167,15 +1169,14 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
                 if ok_b and ids:
                     for k_id in ids:
                         is_oor = (paper.n_references >= 5 and k_id > _max_ref) or (bool(_valid_ref_nums) and k_id not in _valid_ref_nums)
+                        if is_oor and _is_rnd:
+                            continue
+                        citation_totals[scope] += 1
                         if is_oor:
-                            if not _is_rnd:
-                                out_of_range_cites += 1
-                                absent_entries.append(f"{prefix(p)}p.{p.page_start} [{k_id}]")
-                        elif p.zone != "main_core" or getattr(p, "caption", False):
-                            extra_valid += 1
-                        else:
+                            absent_entries[scope].append(f"{prefix(p)}p.{p.page_start} [{k_id}]")
+                        elif scope == ("main_core", False):
                             _num_ev.append((f"N:{k_id}", psec))
-        if p.zone != "main_core" or getattr(p, "caption", False):
+        if scope != ("main_core", False):
             continue
         for m in _ay_item_re.finditer(ptxt):
             fw = m.group(1).strip().split()[0].lower()
@@ -1584,20 +1585,19 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
             "message": f"Unusually repetitive/smoothed prose (zlib_2k={prose_zlib_2k:.3f}, MATTR-100={_mattr_val:.3f}, func_words={func_word_alpha_pct:.1f}%).",
         })
     if paper.citation_style == "numbered" and paper.n_references >= 5:
-        tot_num_mentions = len(_num_ev) + extra_valid + out_of_range_cites
-        if (out_of_range_cites >= 5 and out_of_range_cites / max(1, tot_num_mentions) >= 0.25) or (out_of_range_cites >= 3 and tot_num_mentions > 0 and out_of_range_cites == tot_num_mentions):
+        for scope, entries in absent_entries.items():
+            missing, total = len(entries), citation_totals[scope]
+            invalid = (missing >= 5 and missing / total >= 0.25) or (missing >= 3 and missing == total)
+            if missing < 2:
+                continue
+            zone, caption = scope
+            source = ZONES[zone] + (" captions" if caption else " prose")
             degenerate_prose_flags.append({
-                "rule": "IN.invalid_cites",
-                "severity": "FAIL",
-                "confirmed": bool(_valid_ref_nums),
-                "location": ", ".join(absent_entries),
-                "message": f"{out_of_range_cites}/{tot_num_mentions} numbered in-text citations do not exist in the parsed bibliography ({paper.n_references} unique entries).",
-            })
-        elif out_of_range_cites >= 2:
-            degenerate_prose_flags.append({
-                "rule": "C.out_of_range", "location": ", ".join(absent_entries),
-                "severity": "WARN",
-                "message": f"{out_of_range_cites} numbered citation(s) exceed or are missing from parsed bibliography ({paper.n_references} unique entries).",
+                "rule": "IN.invalid_cites" if invalid else "C.out_of_range",
+                "severity": "FAIL" if invalid else "WARN",
+                "confirmed": invalid and bool(_valid_ref_nums),
+                "location": ", ".join(entries),
+                "message": f"{source}: {missing}/{total} numbered citations do not exist in the parsed bibliography ({paper.n_references} unique entries).",
             })
     if paper.n_references >= 15 and len(_cite_ev) >= 10 and _unique_cited_n <= 3:
         degenerate_prose_flags.append({

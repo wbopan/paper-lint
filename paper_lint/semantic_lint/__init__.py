@@ -87,11 +87,14 @@ def run(paper, scope, refs):
                 evidence_scope="section_attribution",
             )
         )
+    main_hits = caption_hits(paper, nlp, zones=("main_core",))
+    appendix_hits = caption_hits(paper, nlp, zones=("appendix",))
     return dict(
         status="OK",
         comparisons=rows,
         patterns=patterns, arc_profile=arcs,
         missing=[k for k, v in metrics.items() if v is None],
-        caption_hits=caption_hits(paper, nlp),
+        caption_hits=main_hits + appendix_hits,
+        main_caption_stack_count=len(main_hits),
         retrieval_only=dict(shared_heads=index),
     )

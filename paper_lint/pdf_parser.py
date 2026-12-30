@@ -26,6 +26,8 @@ from typing import Any
 
 import pymupdf
 
+from .layout import BIBLIOGRAPHY
+
 MONO_PAT = re.compile(
     r"(mono|nimbusmon|monl|courier|cmtt|txtt|lmtt|ectt|t1xtt|inconsolata|zi4|beramono|consolas|pcr[rb]|qcr|bvm[rb]|fvmr|tt\d|fixed|typewriter|luximono|sourcecode)",
     re.I,
@@ -1463,7 +1465,7 @@ def is_section_heading_line(ln: CleanLine, body_sz: float) -> bool:
     if len(t) > 105 or len(t) < 2 or t[0].islower():
         return False
     is_smallcaps_or_large = (ln.max_size >= body_sz + 0.8) or (t.isupper() and len(t) >= 5 and ln.max_size >= body_sz)
-    if REF_HEAD_RE.match(t) or POST_CONCL_RE.match(t) or ABSTRACT_HEAD_RE.match(t) or INTRO_UNNUM_RE.match(t):
+    if BIBLIOGRAPHY.fullmatch(t) or POST_CONCL_RE.match(t) or ABSTRACT_HEAD_RE.match(t) or INTRO_UNNUM_RE.match(t):
         return ln.is_bold_all or ln.dom_size >= body_sz + 0.4 or is_smallcaps_or_large
     if SECTION_HEAD_RE.match(t):
         if t.endswith(".") or CAPTION_START_RE.match(t):
@@ -1647,7 +1649,6 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
     display_eq_count = 0
     last_eq_pg_col_y: tuple[int, int, float] | None = None
 
-    from .layout import BIBLIOGRAPHY
     note_candidates = []
     reference_boxes = collections.defaultdict(list)
     line_zones = {}
@@ -1691,6 +1692,12 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
                 zone = "references"
                 ref_start_page = ln.page
                 current_section = "References"
+                sections.append({"title": t, "zone": zone, "page": ln.page})
+                continue
+            elif zone in ("appendix", "post_conclusion") and BIBLIOGRAPHY.fullmatch(t):
+                # Preserve the outer zone and the main reference list. Later
+                # headings may resume supplementary prose on this same page.
+                current_section = t
                 sections.append({"title": t, "zone": zone, "page": ln.page})
                 continue
             elif zone == "references" and re.match(r"^(?:[2-9]|1[0-5])\.?\s+[A-Z][a-z]", t) and len(ref_lines) < 5:

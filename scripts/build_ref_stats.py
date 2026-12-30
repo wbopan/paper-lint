@@ -24,6 +24,7 @@ import signal
 import sys
 import tempfile
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -77,12 +78,18 @@ def _parse_one(item: dict[str, Any]) -> dict[str, Any]:
         from paper_lint.semantic_lint.captions import caption_hits
 
         sections, _ = measure_sections(parsed)
-        sections["caption_stacks"] = len(caption_hits(parsed, nlp))
-        labels, fonts = measure_labels(parsed)
+        # Local reports include appendix evidence. Calibrate only on the
+        # original main-body populations, even when using shared extractors.
+        sections["caption_stacks"] = len(caption_hits(parsed, nlp, zones=("main_core",)))
+        main = replace(parsed,
+                       paragraphs=[p for p in parsed.paragraphs if p.zone == "main_core"],
+                       tables=[t for t in parsed.tables if t.zone == "main_core"],
+                       figure_regions=[f for f in parsed.figure_regions if f.zone == "main_core"])
+        labels, fonts = measure_labels(main)
         layout = measure_layout(parsed, res["metrics"]["main_words"])
         tables = [{k: t[k] for k in ("height_pct", "area_pct", "ink_pct") if k in t}
-                  for t in measure_tables(parsed)]
-        phrases = sorted({hit[1] for hit in phrase_bursts(parsed)})
+                  for t in measure_tables(main)]
+        phrases = sorted({hit[1] for hit in phrase_bursts(main)})
         signal.alarm(0)
         m = res["metrics"]
         ev = res["evidence"]

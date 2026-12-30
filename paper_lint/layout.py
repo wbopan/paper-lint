@@ -34,6 +34,7 @@ def _short(words, widths):
 
 BIBLIOGRAPHY = re.compile(
     r"(?:Appendix\b[\s.:–-]*)?(?:(?:[A-Z]|\d+)(?:\.\d+)*[\s.:–-]+)?"
+    r"(?:(?:Supplementary|Supplemental|Additional|Appendix)(?:\s+Materials?)?[\s.:–-]+)?"
     r"(?:References|Bibliography)[.:]?", re.I
 )
 CONTACT_END = re.compile(r"(?:https?://|www\.|[\w.+-]+@)\S*$", re.I)

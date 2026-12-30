@@ -37,8 +37,8 @@ def stacks(doc):
             yield span.text
 
 
-def caption_hits(paper, nlp):
-    caps = [c for c in paper.captions if c.zone in ("main_core", "appendix") and c.kind in {"figure", "table"}]
+def caption_hits(paper, nlp, *, zones=("main_core", "appendix")):
+    caps = [c for c in paper.captions if c.zone in zones and c.kind in {"figure", "table"}]
     return [
         prefix(cap) + f"{cap.kind.title()} {cap.num} p.{cap.page} “{phrase}”"
         for cap, doc in zip(caps, nlp.pipe([c.semantic_text or c.text for c in caps]))

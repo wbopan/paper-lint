@@ -365,6 +365,19 @@ $1\%$ $2\%$ 3\% 4\%
     assert {f["source_loc"] for f in rows if f["rule"] == "C.6"} == {
         f"main.bib:{i}" for i in range(1, 9)
     }
+    from paper_lint.checks import fixed_checks
+
+    result = dict(
+        zlab={"findings": rows},
+        text_stats={"evidence": {}},
+        layout_findings=[],
+        llm=None,
+        figlint=dict(figures=[], consistency_flags=[]),
+        raw_metrics={},
+    )
+    c6 = next(r for r in fixed_checks(result, paper) if r["id"] == "C.6")
+    assert "For reference only" in c6["where"] and not c6["blocks_gate"]
+    assert c6["where"].count("main.bib:") == 24
     assert len([f for f in rows if f["rule"] == "F.7"]) == 4
     assert {f["source_loc"] for f in rows if f["rule"] == "IN.invisible_text"} == {
         "main.tex:3",
@@ -547,3 +560,134 @@ def test_single_column_proofs_after_two_column_body():
         for row in paper.overfull_lines
         if row["page"] in (12, 14) and row["col"] == 0
     ]
+
+
+def numbered_paper(path, main, extra, bibliography=None, captions=0):
+    with pm.open() as doc:
+
+        def heading(name, y=65):
+            page.insert_text((55, y), name, fontname="hebo", fontsize=14)
+
+        def line(text, y):
+            page.insert_text((55, y), text, fontsize=10)
+
+        page = doc.new_page()
+        heading("Abstract")
+        line("We compare the different traffic patterns in two cities.", 93)
+        heading("1 Introduction", 125)
+        for i in range(24):
+            line(
+                f"Observation {i} shows changes in the number of trips to the city center during the day.",
+                150 + i * 13,
+            )
+        line(f"We build on earlier measurements {main} for the comparison.", 480)
+        page = doc.new_page()
+        heading("References")
+        for i in range(1, 11):
+            line(
+                f"[{i}] A study of changes in travel time for region {i}. Research Journal, {2000 + i}.",
+                84 + i * 16,
+            )
+        page = doc.new_page()
+        heading("A Appendix")
+        line(
+            f"Our analysis uses the following studies {extra} to validate the numbers.",
+            95,
+        )
+        if bibliography:
+            heading(bibliography, 140)
+            for i in range(5):
+                line(
+                    f"[{11 + i}] Additional survey records {i}. Section ?? in order to compare rates.",
+                    165 + i * 17,
+                )
+            heading("C Details", 277)
+            line(
+                "Here we present the supporting analysis in order to clarify our approach.",
+                310,
+            )
+        for i in range(captions):
+            page.draw_rect((60, 130 + i * 110, 410, 190 + i * 110))
+            line(
+                f"Figure {i + 1}: Action-level probability calibration plot.",
+                210 + i * 110,
+            )
+        doc.save(path)
+    return parse_paper_pdf(path)
+
+
+@pytest.mark.parametrize(
+    "main,extra,expected",
+    [
+        ("[41, 42, 43]", "", {"Main"}),
+        ("[41, 42, 43]", "[1, 2, 3, 4, 5]", {"Main"}),
+        ("[1, 2, 3, 4, 5]", "[41, 42, 43]", {"Appendix"}),
+        ("[41, 42, 43]", "[41, 42, 43]", {"Main", "Appendix"}),
+    ],
+)
+def test_independent_citation_denominators(tmp_path, main, extra, expected):
+    paper = numbered_paper(tmp_path / "numbered.pdf", main, extra)
+    flags = extract_text_metrics(paper)["evidence"]["degenerate_prose_flags"]
+    invalid = [f for f in flags if f["rule"] == "IN.invalid_cites"]
+    assert {f["message"].split()[0] for f in invalid} == expected
+    assert all(
+        f["confirmed"] and "3/3" in f["message"] and "[43]" in f["location"]
+        for f in invalid
+    )
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "B References",
+        "B Supplementary References",
+        "B Additional References",
+        "B Appendix Bibliography",
+        "Appendix B: Supplemental Bibliography",
+        "Supplementary References",
+        "Additional Bibliography",
+    ],
+)
+def test_supplementary_reference_boundaries(tmp_path, title):
+    paper = numbered_paper(tmp_path / "second.pdf", "[1, 2, 3, 4, 5]", "", title)
+    assert paper.n_references == 10
+    assert len(paper.reference_boxes[3]) >= 5
+    assert not any("Additional survey records" in p.text for p in spot_blocks(paper))
+    chunks = " ".join(prepare(paper, supplement=True)[0])
+    assert "Additional survey records" not in chunks and "supporting analysis" in chunks
+    issues = run_zlab_checks(paper)["findings"]
+    assert not any(f["rule"] == "AP.4" for f in issues)
+    assert any(f["rule"] == "L.1" and "C Details" in f["location"] for f in issues)
+    assert not any(
+        f["rule"] in ("IN.invalid_cites", "C.out_of_range")
+        for f in extract_text_metrics(paper)["evidence"]["degenerate_prose_flags"]
+    )
+
+
+def test_caption_rating_and_reference_builder(tmp_path):
+    import json
+    from paper_lint.checks import semantic_checks
+    from paper_lint.semantic_lint import run, read_reference
+    from scripts.build_ref_stats import _parse_one
+
+    path = tmp_path / "caps.pdf"
+    paper = numbered_paper(path, "[1, 2, 3]", "", captions=5)
+    item = dict(
+        id="sample",
+        venue="ACL",
+        year=2022,
+        tier="Oral",
+        genre="nlp",
+        title="Sample",
+        local_pdf=str(path),
+    )
+    built = _parse_one(item)
+    assert built["sections"]["caption_stacks"] == 0
+    baseline = json.loads(
+        (Path(__file__).parents[1] / "paper_lint/data/ref_stats.json").read_text()
+    )
+    result = run(paper, "all", read_reference("all", 149))
+    row = next(semantic_checks(result, baseline["all"]))
+    assert row["status"] == "Good" and result["main_caption_stack_count"] == 0
+    assert row["where"].count("Appendix") == 5
+    assert all(f"Figure {i} p.3" in row["where"] for i in range(1, 6))
