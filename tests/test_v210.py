@@ -1,0 +1,549 @@
+"""End-to-end scope and evidence regressions on locally typeset PDFs."""
+
+from collections import Counter
+from pathlib import Path
+
+import pymupdf as pm
+import pytest
+from markdown_it import MarkdownIt
+
+from paper_lint.pdf_parser import parse_paper_pdf, _analyze_table_region
+from paper_lint.zlab_lint.checker import run_zlab_checks
+from paper_lint.tex_utils import load_tex_project
+from paper_lint.llm_lint.context import prepare
+from paper_lint.visual_checks.printed import band_fill
+from paper_lint.local import measure_labels
+from paper_lint.framing import framing, spelled_folds
+from paper_lint.layout import spot_blocks
+from paper_lint.writing_lint.stats import extract_text_metrics
+
+
+@pytest.fixture()
+def paper(tmp_path):
+    target = tmp_path / "main.pdf"
+    with pm.open() as doc:
+
+        def heading(title):
+            page.insert_text((60, 65), title, fontsize=14, fontname="hebo")
+
+        def paragraph(start, text):
+            page.insert_text((60, start), text, fontsize=10)
+
+        for i, title in enumerate(
+            (
+                "Abstract",
+                "2 Experiments",
+                "Limitations",
+                "References",
+                "A Appendix",
+                "B Details",
+                "C Measurements",
+                "D References",
+            )
+        ):
+            page = doc.new_page()
+            heading(title)
+            paragraph(
+                92,
+                "In order to study novel ideas we leverage local evidence cleanly.\n"
+                "It is widely believed that we can't obtain a fivefold gain, e.g. for this problem.\n"
+                f"The result is clear: Precisely {i} studies cite Section ?? and Table ??.",
+            )
+            if i == 0:
+                page.insert_text(
+                    (60, 160), "1 Introduction", fontsize=14, fontname="hebo"
+                )
+            if i in (0, 1, 2, 4, 5, 6):
+                for j in range(17):
+                    paragraph(
+                        190 + 14 * j,
+                        f"Sample {i} trial {j} measures the distribution of points over several consecutive days.",
+                    )
+            if i == 4:
+                paragraph(
+                    490,
+                    "See Table 1 for additional results. Smith (Smith, 2020) compares W ORLD - M AKER.",
+                )
+                paragraph(
+                    520,
+                    "These lines use hyphen-\nation to test consecu-\ntive line endings with arti-\nficial text and addi-\ntional words.",
+                )
+            if i == 5:
+                page.insert_text((95, 515), "Small axis", fontsize=4)
+                page.draw_rect((75, 480, 325, 540))
+                page.insert_text(
+                    (62, 560),
+                    "Figure 1: W ORLD M AKER novel results for Section ??.",
+                    fontsize=9,
+                )
+            if i == 6:
+                page.insert_text(
+                    (62, 470), "Table 1: Results from our measurements.", fontsize=9
+                )
+                for y in (480, 495, 540):
+                    page.draw_line((65, y), (365, y), width=0.5)
+                for j, name in enumerate(("Method", "Control", "Target", "Other")):
+                    for x, cell in zip(
+                        (70, 220, 300), (name, "??" if j == 1 else "23", "42")
+                    ):
+                        page.insert_text((x, 490 + j * 14), cell, fontsize=6)
+        doc.save(target)
+    return parse_paper_pdf(target)
+
+
+def test_pdf_scope(paper):
+    issues = run_zlab_checks(paper)["findings"]
+    for rule in ("L.1", "L.2", "L.5", "L.6", "L.8", "L.10", "AP.4", "F.4"):
+        found = [f["location"] for f in issues if f["rule"] == rule]
+        assert all(
+            any(f"p.{i} " in loc for loc in found) for i in (1, 2, 3, 5, 6, 7)
+        ), (rule, found)
+        assert not any("p.4 " in loc or "p.8 " in loc for loc in found)
+    assert not any(f.get("match") in {"ORLD", "AKER"} for f in issues)
+    assert any(f["rule"] == "LA.4" and f["severity"] == "WARN" for f in issues)
+    assert sum(f["rule"] == "AP.4" for f in issues) >= 14
+    assert len(list(spelled_folds(paper))) == 6
+    assert len([p for p in spot_blocks(paper) if "cleanly" in p.text]) == 6
+    for key in ("FG.4", "FG.6"):
+        assert any(
+            f["rule"] == key and f["location"].startswith("Appendix") for f in issues
+        )
+    labels, fonts = measure_labels(paper)
+    assert any(f["minimum"] < 5 and f["location"].startswith("Appendix") for f in fonts)
+    assert "small axis" not in labels
+
+
+def test_tex_locations(paper):
+    root = Path(paper.path).parent
+    tex = root / "main.tex"
+    tex.write_text(r"""\documentclass{article}
+\usepackage{acl}
+\begin{document}
+\paragraph{With punctuation.}
+\appendix
+\section{More}
+\input{extra}
+\end{document}""")
+    (root / "extra.tex").write_text(
+        "\\subsubsection{Details}\n"
+        + "".join(
+            r"""\paragraph{Heading %d} This --- "case" has 12.34\%% in Figure \ref{x%d} \cite{a%d} %% TODO"""
+            % (i, i, i)
+            + "\n"
+            for i in range(7)
+        )
+        + r"""\begin{tabular}{c|c}a & b\end{tabular}
+\includegraphics{test.png}
+\label{fig:unused}
+\textcolor{white}{This is a long passage with more than twenty complete words that readers cannot see on a normal page in print.}
+$1\%$ $2\%$ 3\% 4\%
+fine-tune fine-tune finetune finetune
+"""
+    )
+    bib = root / "main.bib"
+    bib.write_text(
+        "".join(
+            "@inproceedings{a%d,booktitle={Proceedings of the International Conference on Studies}}\n"
+            % i
+            for i in range(7)
+        )
+    )
+    (root / "main.log").write_text(r"""(./main.tex (./extra.tex
+Overfull \hbox (7.2pt too wide) in alignment at lines 2--3
+Overfull \hbox (9pt too wide) detected at line 4
+)
+Overfull \hbox (6pt too wide) in paragraph at lines 3--5
+""")
+    project = load_tex_project(tex, explicit_bib=bib)
+    rows = run_zlab_checks(paper, tex_proj=project)["findings"]
+    counts = Counter(f["rule"] for f in rows)
+    for key in ("F.2", "F.5", "F.6", "F.8", "F.9", "C.5", "C.6", "SUB.3"):
+        found = [
+            f["source_loc"]
+            for f in rows
+            if f["rule"] == key and f["severity"] == "WARN"
+        ]
+        assert len(set(found)) == 7, (key, found)
+    for key in ("S.12", "F.1", "F.7", "IN.invisible_text", "FG.1", "FG.2", "FG.3"):
+        assert counts[key], key
+    assert all(
+        x["severity"] == "FAIL" and x["zone"] == "appendix"
+        for x in rows
+        if x["rule"] in {"FG.1", "FG.2", "FG.3"}
+    )
+    assert {"extra.tex:2", "extra.tex:4", "main.tex:3"} <= {
+        f["source_loc"] for f in rows if f["rule"] == "LA.3"
+    }
+
+
+@pytest.mark.parametrize(
+    "colors,loud",
+    [
+        (["EEF2F6", "F7F8FA", "FBF0EB"], False),
+        (["EAF0F7", "F7F9FC", "EBF4F3"], False),
+        (["FF3300"], True),
+        (["E1F6ED", "FAE2ED", "E5E8FA"], True),
+    ],
+)
+def test_palette(paper, colors, loud):
+    with pm.open() as doc:
+        page = doc.new_page()
+        for j, color in enumerate(colors):
+            page.draw_rect(
+                (60, 70 + 15 * j, 380, 85 + 15 * j),
+                fill=tuple(c / 255 for c in bytes.fromhex(color)),
+                color=None,
+            )
+        for j in range(4):
+            page.insert_text(
+                (70, 80 + 15 * j), f"Method {j}      1       2", fontsize=8
+            )
+            page.draw_rect(
+                (220, 73 + 15 * j, 245, 78.5 + 15 * j), fill=(1, 0, 0), color=None
+            )
+        t = _analyze_table_region(
+            page, pm.Rect(60, 70, 380, 130), "7", 595, 842, page.get_drawings()
+        )
+        t.zone = "appendix"
+        paper.tables = [t]
+        rows = run_zlab_checks(paper)["findings"]
+        assert (
+            any(f["rule"] == "FG.8" and "heavy fills" in f["message"] for f in rows)
+            == loud
+        )
+        assert bool(t.n_fill_colors) == (colors == ["FF3300"])
+        page.draw_rect((50, 160, 450, 180), fill=(0.83,) * 3, color=None)
+        page.insert_text((200, 176), "Narrow")
+        assert band_fill(page, pm.Rect(50, 160, 450, 180), 50, 450) < 0.5
+
+
+def test_optional_context(paper):
+    assert "Appendix Table" not in "".join(prepare(paper)[0])
+    chunks, coverage, story, *_ = prepare(paper, budget=1800, supplement=True)
+    assert "Appendix Table" in "".join(chunks) and "post_conclusion" in "".join(chunks)
+    assert coverage["supplementary_omitted"] > 0 and "post_conclusion" not in story
+
+
+def test_integrity_and_point_scope(paper):
+    from dataclasses import replace
+    from paper_lint.patterns import visuals
+    from paper_lint.proofreading import vectors
+    from paper_lint.local import phrase_bursts
+    from paper_lint.layout import layout_findings
+    import json
+
+    source = next(p for p in paper.paragraphs if p.zone == "appendix")
+    paper.citation_style = "numbered"
+    paper.ref_numbers = set(range(1, 11))
+    paper.n_references = 10
+    before = extract_text_metrics(paper)
+    paragraph = "Many readers use the same data to compare each of the different methods in the study."
+    paper.paragraphs.extend(
+        [
+            replace(
+                source, text=paragraph, inline_bold_phrases=["one", "two", "three"]
+            ),
+            replace(source, text=paragraph, page_start=6, page_end=6),
+            replace(
+                source,
+                text="Previous studies [41, 42, 43, 44, 45] find different outcomes.",
+            ),
+            replace(
+                source,
+                text="Previous studies [46, 47] find different outcomes.",
+                section="B References",
+            ),
+            replace(
+                source, text="We find that " + "so that readers compare results " * 5
+            ),
+            replace(
+                source, n_lines=3, last_line_text="(Table 1).", non_prose_tail=False
+            ),
+            replace(
+                source,
+                n_lines=3,
+                last_line_text="the values.",
+                line_pages=[5, 5, 6],
+                page_end=6,
+                line_texts=["We compare", "the methods and report", "the values."],
+                non_prose_tail=False,
+            ),
+            replace(
+                source,
+                n_lines=3,
+                last_line_text="the differences.",
+                is_widow_para=True,
+                line_texts=["We compare", "the methods and report", "the differences."],
+                non_prose_tail=False,
+            ),
+        ]
+    )
+    paper.tables[0].row_labels = ["New (with extra time for verification)"]
+    after = extract_text_metrics(paper)
+    for key in ("main_words", "dup_para_pct", "table_row_paren_max_words"):
+        assert str(before["metrics"][key]) == str(after["metrics"][key])
+    flags = {
+        x["rule"]: x
+        for x in after["evidence"]["degenerate_prose_flags"]
+        if "location" in x
+    }
+    assert "Appendix" in flags["IN.duplicate_prose"]["location"]
+    assert (
+        "[41]" in flags["IN.invalid_cites"]["location"]
+        and "[46]" not in flags["IN.invalid_cites"]["location"]
+    )
+    assert "Appendix" in after["evidence"]["table_long_row_parens"][0]["table"]
+    assert any("Appendix" in item for item in framing(paper)[2])
+    assert any(item[1] == "so that" for item in phrase_bursts(paper))
+    z = run_zlab_checks(paper)["findings"]
+    for rule in ("F.3", "LA.1c"):
+        assert any(f["rule"] == rule and "Appendix" in f["location"] for f in z)
+    refs = json.loads(
+        (Path(__file__).parents[1] / "paper_lint/data/ref_stats.json").read_text()
+    )["layout"]
+    findings = layout_findings(paper, 500, refs, {"zlab"})
+    for rule in ("LY.dangling_cite", "LY.page_widow"):
+        assert any(x["rule"] == rule and "Appendix" in x["location"] for x in findings)
+    t = paper.tables[0]
+    t.cell_rows = [["Model", "1", "2"], ["Test", "1/2 (3/4)", "2"]]
+    assert "Appendix" in visuals(paper)["tbl.all_slash_group_any"][1]
+    main = replace(t, zone="main_core", page=1)
+    assert "Appendix" in vectors([main, t])["tvec.both_same_rounded_any"][1]
+
+
+def test_render_all_points(paper):
+    from paper_lint.checks import fixed_checks
+    from paper_lint.report import _markdown_location
+
+    result = dict(
+        zlab=run_zlab_checks(paper),
+        text_stats={"evidence": {}},
+        layout_findings=[],
+        llm=None,
+        figlint=dict(figures=[], consistency_flags=[]),
+        raw_metrics={},
+    )
+    rows = {row["id"]: row for row in fixed_checks(result, paper)}
+    assert rows["AP.4"]["where"].count("char ") == sum(
+        f["rule"] == "AP.4" for f in result["raw_findings"]
+    )
+    assert "Appendix" in rows["AP.4"]["where"]
+    html = MarkdownIt().render(
+        _markdown_location("a `b **first\n** and `c ** second **")
+    )
+    assert "**" not in html and html.count("<strong>") == 2
+
+
+def test_embedded_stars_in_evidence():
+    from paper_lint.report import _markdown_location
+
+    text = "**Cora*, Citeseer*, Pubmed*, and** · **(* proof *) **"
+    html = MarkdownIt().render(_markdown_location(text))
+    assert "<strong>Cora*, Citeseer*, Pubmed*, and</strong>" in html
+    assert "<strong>(* proof *)</strong>" in html
+    assert "**" not in html
+
+
+def test_multi_entry_source_evidence(paper):
+    root = Path(paper.path).parent
+    tex = root / "main.tex"
+    tex.write_text(r"""\begin{document}
+\appendix
+\textcolor{white}{Some words are hidden from people who read the printed text.}
+\textcolor{white}{Even more words are hidden from readers of this study.}
+$1\%$ $2\%$ 3\% 4\%
+\end{document}""")
+    bib = root / "main.bib"
+    bib.write_text(
+        "".join("@misc{item%d,volume={1},journal={arXiv}}\n" % i for i in range(8))
+    )
+    rows = run_zlab_checks(paper, tex_path=tex, bib_path=bib)["findings"]
+    assert Counter(f["severity"] for f in rows if f["rule"] == "C.6") == {
+        "WARN": 8,
+        "INFO": 16,
+    }
+    assert {f["source_loc"] for f in rows if f["rule"] == "C.6"} == {
+        f"main.bib:{i}" for i in range(1, 9)
+    }
+    assert len([f for f in rows if f["rule"] == "F.7"]) == 4
+    assert {f["source_loc"] for f in rows if f["rule"] == "IN.invisible_text"} == {
+        "main.tex:3",
+        "main.tex:4",
+    }
+
+
+def test_multiple_ref_keys_and_locations(paper):
+    root = Path(paper.path).parent
+    tex = root / "main.tex"
+    tex.write_text(
+        "\\begin{document}\n"
+        + "".join("\\ref{r%d} \\label{duplicate}\n" % i for i in range(8))
+        + "\\ref{r0}\n\\end{document}"
+    )
+    rows = run_zlab_checks(paper, tex_path=tex)["findings"]
+    refs = [
+        x
+        for x in rows
+        if x["rule"] == "AP.4" and x["source_loc"].startswith("main.tex:")
+    ]
+    assert len(refs) == 17
+    assert {x["source_loc"] for x in refs} == {f"main.tex:{i}" for i in range(2, 11)}
+    (root / "main.log").write_text(
+        "".join(
+            "LaTeX Warning: Reference `r%d' on page 1 undefined\n" % i for i in range(8)
+        )
+    )
+    rows = run_zlab_checks(paper, tex_path=tex)["findings"]
+    assert {
+        x["search"]
+        for x in rows
+        if x["rule"] == "AP.4" and x["source_loc"] == "main.log"
+    } == {f"r{i}" for i in range(8)}
+
+
+def test_appendix_geometry_and_reference_masks(paper):
+    from paper_lint.visual_checks.printed import measure
+    from paper_lint.visual_checks.geometry import columns
+    from paper_lint.visuals import visuals
+    from paper_lint.patterns import visuals as patterns
+    from paper_lint.layout import layout_findings
+    import json
+
+    output = Path(paper.path).with_name("overlay.pdf")
+    paper.text_frame = (475, 720)
+    with pm.open(paper.path) as doc:
+        col = columns(paper, doc)[0]
+        for i in (3, 4, 5, 6, 8):
+            page = doc[i - 1]
+            for j in range(10):
+                page.insert_text(
+                    (20, 80 + 12 * j), str(i * 100 + j), fontsize=8, color=(0.75,) * 3
+                )
+            page.insert_text((100, 200), "BBBB", fontsize=10)
+            page.insert_text(
+                (100, 200), str(i * 100 + 10), fontsize=8, color=(0.75,) * 3
+            )
+            page.insert_text((col.x1 - 30, 200), "target", fontsize=10)
+            page.insert_text((col.x0, 213), "target", fontsize=10)
+            for rect in (
+                (col.x1 - 30, 192, col.x1, 202),
+                (col.x0 - 1, 200, col.x0 + 1, 202),
+                (col.x0, 205, col.x0 + 30, 215),
+            ):
+                page.insert_link(
+                    dict(
+                        kind=pm.LINK_URI,
+                        uri="https://example.org/",
+                        **{"from": pm.Rect(rect)},
+                    )
+                )
+            if i in (4, 8):
+                paper.reference_boxes.setdefault(i, []).append((50, 70, 560, 230))
+        page = doc[5]
+        for x, label in [(80, "(a) Input"), (220, "(b) Output")]:
+            page.insert_text((x, 489), label, fontsize=7)
+        for j, label in enumerate(("Model", "Model-1.0", "Model-1.2")):
+            page.insert_text((175, 501 + j * 10), label, fontsize=7)
+        doc[6].insert_text(
+            (80, 510), "time money USD tokens steps accuracy", fontsize=7
+        )
+        doc.save(output)
+    paper.path = str(output)
+    values, where, _ = measure(paper)
+    for key in ("review.collision", "route.third"):
+        assert values[key] == 3, (key, where[key])
+        assert all(f"p.{i} " in where[key] for i in (3, 5, 6))
+    assert "Appendix" in visuals(paper)[1][0]
+    observed = patterns(paper)
+    for key in ("panel.native_headed_count", "version.native_local_short_decimal"):
+        assert "Appendix" in observed[key][1]
+    refs = json.loads(
+        (Path(__file__).parents[1] / "paper_lint/data/ref_stats.json").read_text()
+    )["layout"]
+    findings = layout_findings(paper, 500, refs, {"figure"})
+    for key in ("FG.shadow_gradient", "FG.text_overload"):
+        assert any(x["rule"] == key and "Appendix" in x["location"] for x in findings)
+
+
+def test_referent_zones(paper):
+    from dataclasses import replace
+    from paper_lint.referents import referent_checks
+    from paper_lint.discourse import body, Syntax
+
+    assert "Appendix" in body(paper, Syntax([]))["call.double"][1]
+    paper.tables[0].cell_rows = [
+        ["Model", "Valid tests"],
+        ["GroupA", "12"],
+        ["GroupB", "22"],
+        ["GroupC", "43"],
+    ]
+    example = (
+        "GroupA and GroupB completed 20 shared tasks. GroupC passed 80% of these tasks. "
+        "We compare small models with large models that perform well."
+    )
+    paper.paragraphs = [
+        replace(
+            paper.paragraphs[0],
+            text=example,
+            section=title,
+            zone=zone,
+            page_start=i,
+            page_end=i,
+        )
+        for i, title, zone in [
+            (1, "Abstract", "abstract"),
+            (3, "Limitations", "post_conclusion"),
+            (5, "Appendix", "appendix"),
+            (8, "D References", "appendix"),
+        ]
+    ]
+    rows = {r["id"]: r["where"] for r in referent_checks(paper)}
+    for key in ("REF.relative", "REF.denominator"):
+        assert all(f"p.{i} " in rows[key] for i in (1, 3, 5))
+        assert "p.8" not in rows[key]
+
+
+def test_supplementary_float_regressions():
+    from paper_lint.patterns import visuals
+    from paper_lint.visual_checks.printed import measure
+
+    corpus = Path(__file__).parents[1] / "data/corpus_pdfs"
+    if not corpus.exists():
+        pytest.skip("Optional corpus PDFs unavailable")
+    paper = parse_paper_pdf(corpus / "iclr2022_oral_f22889f8.pdf")
+    values, where, _ = measure(paper)
+    assert (
+        values["rail.foreign"] <= 3.5
+        and "Appendix · Figure 2 p.26" in where["rail.foreign"]
+    )
+    paper = parse_paper_pdf(corpus / "acl2023_54021c864f.pdf")
+    assert any(
+        x["rule"] == "FG.7" and x["location"].startswith("Appendix")
+        for x in run_zlab_checks(paper)["findings"]
+    )
+    paper = parse_paper_pdf(corpus / "acl_2022_naacl_main_36.pdf")
+    assert any(
+        x["rule"] == "LA.2" and "Appendix" in x["location"]
+        for x in run_zlab_checks(paper)["findings"]
+    )
+    paper = parse_paper_pdf(corpus / "icml2023_cc640555fc.pdf")
+    table = next(t for t in paper.tables if t.page == 6 and t.caption_num == "1")
+    table.zone = "appendix"
+    assert "Appendix · Table 1 p.6" in visuals(paper)["click.main_leak"][1]
+    table.zone = "references"
+    assert visuals(paper)["click.main_leak"][0] == 0
+
+
+def test_single_column_proofs_after_two_column_body():
+    corpus = Path(__file__).parents[1] / "data/corpus_pdfs"
+    if not corpus.exists():
+        pytest.skip("Optional corpus PDFs unavailable")
+    paper = parse_paper_pdf(corpus / "icml2022_spotlight_jourdan22a.pdf")
+    assert paper.is_two_col
+    # Centered captions and the formula fragments below them sit inside
+    # one full-width text block in this supplement.
+    assert not [
+        row
+        for row in paper.overfull_lines
+        if row["page"] in (12, 14) and row["col"] == 0
+    ]

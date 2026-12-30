@@ -365,7 +365,7 @@ def check_rendered_text_contrast(
         "n_low_chars": low_chars,
         "n_measurable": measurable,
         "n_low_contrast": len(flagged),
-        "low_contrast_labels": flagged[:12],
+        "low_contrast_labels": flagged,
     }
 
 

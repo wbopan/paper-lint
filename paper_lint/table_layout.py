@@ -1,26 +1,27 @@
-"""Per-table measurements from printed main-body regions."""
+"""Per-table measurements from printed manuscript regions."""
 
 import numpy as np
 import pymupdf as pm
 
-from .layout import first_mentions
+from .layout import first_mentions, spot_prose
 
 
 def measure_tables(paper):
-    tables = [t for t in paper.tables if t.zone == "main_core"]
+    tables = [t for t in paper.tables if t.zone in ("main_core", "appendix")]
     if not tables:
         return []
-    mentions = first_mentions(p for p in paper.paragraphs if p.zone == "main_core")
+    mentions = {z: first_mentions(p for p in paper.paragraphs if p.zone == z and spot_prose(p))
+                for z in ("main_core", "appendix")}
     rows = []
     with pm.open(paper.path) as doc:
         for t in tables:
             page = doc[t.page - 1]
             box = pm.Rect(t.bbox) & page.rect
-            first, quote = mentions.get(("table", t.caption_num), (None, ""))
+            first, quote = mentions[t.zone].get(("table", t.caption_num), (None, ""))
             pix = page.get_pixmap(matrix=pm.Matrix(2, 2), clip=box, colorspace=pm.csGRAY)
             ink = np.frombuffer(pix.samples, dtype=np.uint8)
             row = dict(
-                number=t.caption_num, page=t.page, first_page=first, quote=quote,
+                zone=t.zone, number=t.caption_num, page=t.page, first_page=first, quote=quote,
                 offset=t.page - first if first else None, numbers=t.number_count,
                 ink_pct=100 * float((ink < 185).mean()), columns="unknown",
             )
@@ -64,5 +65,5 @@ def describe_table(t):
     size = (f"{t['columns']} {t['width_pct']:.1f}% wide, height {metric('height_pct')}, area {metric('area_pct')}"
             if "area_pct" in t else "text frame unavailable")
     reason = " · " + ", ".join(t["reasons"]) if t["reasons"] else ""
-    return (f"Table {t['number']} p.{t['page']} · {first} · {size}, ink {metric('ink_pct')}, "
+    return ("Appendix · " if t.get("zone") == "appendix" else "") + (f"Table {t['number']} p.{t['page']} · {first} · {size}, ink {metric('ink_pct')}, "
             f"{t['numbers']} numbers{reason}")

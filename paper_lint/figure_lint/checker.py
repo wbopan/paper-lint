@@ -8,7 +8,7 @@ Combines:
      multi-file \\input + \\graphicspath + \\includegraphics* + wrapfigure + page=N +
      scale/height/resizebox width resolution, and reconciliation against compiled PDF figures.
   4. Deterministic zlab Figure Guide rules & cross-figure consistency.
-  5. Appendix figures are reported for reference (INFO) and never block the main pass gate.
+  5. Figure findings retain their severity in both zones and remain advisory.
 """
 from __future__ import annotations
 
@@ -576,11 +576,11 @@ def lint_one_figure_pdf(
         zlab_fig_flags.append({
             "rule": "FG.fig_abbr",
             "severity": "WARN",
-            "message": f"Truncated dot-abbreviations inside figure ({len(dot_abbrs)}x: {', '.join(uniq_dots[:10])}); use plain short words instead of chopped stems.",
+            "message": f"Truncated dot-abbreviations inside figure ({len(dot_abbrs)}x: {', '.join(uniq_dots)}); use plain short words instead of chopped stems.",
         })
     # Compare visible glyph pixels against the background underneath them.
     if contrast_res["n_low_contrast"] >= 1:
-        top_lc = contrast_res["low_contrast_labels"][:4]
+        top_lc = contrast_res["low_contrast_labels"]
         lc_str = ", ".join(
             f"'{x['text']}' at ({x['pos_pt'][0]:.0f},{x['pos_pt'][1]:.0f}) {x['fg']} on {x['bg']} ({x['contrast']:.2f}:1)"
             for x in top_lc
@@ -719,10 +719,10 @@ def run_figlint_on_paper(
             results.append(item)
             continue
         if rp.suffix.lower() != ".pdf":
-            item["status"] = "RASTER_ONLY" if fg["zone"] == "main" else "INFO"
+            item["status"] = "RASTER_ONLY"
             item["zlab_fig_flags"] = [{
                 "rule": "FG.vector",
-                "severity": "FAIL" if fg["zone"] == "main" else "INFO",
+                "severity": "FAIL",
                 "message": f"Included figure '{fg['rel_path']}' is raster ({rp.suffix}); zlab Figure Guide requires vector PDF for plots/diagrams.",
             }]
             results.append(item)

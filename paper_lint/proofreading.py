@@ -8,6 +8,7 @@ import pymupdf as pm
 
 from .discourse import quote
 from .framing import normalize
+from .layout import prefix
 
 ARXIV = re.compile(
     r"\b(?:arxiv(?: preprint)?(?:\.org)?(?:/abs/|/pdf/|[:. ]+)|abs/)\s*(\d{4}\.\s*\d{4,5})(?:v\d+)?\b",
@@ -153,7 +154,7 @@ def vectors(tables):
     matches = []
     candidates = set()
     for t in tables:
-        if t.zone != "main_core":
+        if t.zone not in ("main_core", "appendix"):
             continue
         for i, row in enumerate(t.cell_rows, 1):
             if not row or not re.search("[A-Za-z]", row[0]):
@@ -173,7 +174,7 @@ def vectors(tables):
             if len({n for n, _ in values}) < 2:
                 continue
             name = normalize(row[0])
-            where = f"Table {t.caption_num} p.{t.page} row {i} {quote(name)}"
+            where = prefix(t) + f"Table {t.caption_num} p.{t.page} row {i} {quote(name)}"
             candidates.add((id(t), name.casefold()))
             for table, label, old in seen[values]:
                 if table is not t or label != name.casefold():

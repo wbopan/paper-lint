@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from ..layout import prefix, spot_blocks, spot_prose, prose_ending, first_mentions
 from ..pdf_parser import ParsedPaper, find_truncated_dot_abbrs
 from ..tex_utils import REAL_CITE_CMD_RE, TexProject, check_tex_pdf_consistency, load_tex_project, parse_xparse_argspec
 from ..writing_lint.stats import find_acronyms_and_definitions
@@ -25,10 +26,10 @@ def _strip_comments(tex: str) -> str:
 
 
 def _strip_math_and_cmds_for_prose(tex: str) -> str:
-    t = _strip_comments(tex)
+    t = tex
     t = re.sub(
         r"\\begin\{(tabular\*?|tabularx|tabulary|longtable|lstlisting|verbatim|equation\*?|align\*?)\}.*?\\end\{\1\}",
-        " ",
+        lambda m: " " * len(m[0]),
         t,
         flags=re.S,
     )
@@ -119,10 +120,9 @@ def _add(
     if match:
         findings[-1]["match"] = match
     if zone:
-        appendix = zone == "appendix"
-        findings[-1].update(zone=zone, raw_severity=severity,
-                            severity="INFO" if appendix else severity,
-                            blocks_gate=False)
+        findings[-1].update(zone=zone, raw_severity=severity, blocks_gate=False)
+        if zone == "appendix" and not loc_full.startswith("Appendix"):
+            findings[-1]["location"] = "Appendix · " + loc_full
 
 
 def run_zlab_checks(
@@ -142,6 +142,12 @@ def run_zlab_checks(
     tex_main = tex_proj.expanded_main if tex_proj else ""
     tex_app = tex_proj.expanded_appendix if tex_proj else ""
     app_idx = tex_proj.appendix_offset if tex_proj else -1
+
+    # Keep offsets in the expanded source, including across input files.
+    def mask(m):
+        return " " * len(m[0])
+
+    tex_spot = re.sub(r"\\begin\{thebibliography\}.*?\\end\{thebibliography\}", mask, tex_nc, flags=re.S)
 
     bib_paths: list[Path] = []
     if bib_path and bib_path.is_file():
@@ -173,21 +179,22 @@ def run_zlab_checks(
                 search=iss.get("search", ""), location=iss.get("location", ""),
                 source_loc=iss.get("location", ""), confirmed=iss["rule"] in {"AP.4", "C.7", "IN.compile"},
             )
-        # Guard against hidden white-text prose injection (\textcolor{white}{...} / \color{white}) in main TeX
+        # Guard against hidden white-text prose injection (\textcolor{white}{...} / \color{white}) in TeX
         white_txt_words = 0
-        white_first_off = -1
-        for wm in re.finditer(r"\\textcolor\{white\}\{([^{}]{20,})\}", tex_main, re.I):
+        white_offsets = []
+        for wm in re.finditer(r"\\textcolor\{white\}\{([^{}]{20,})\}", tex_spot, re.I):
             wcnt = len(re.findall(r"[A-Za-z]+", wm.group(1)))
             if wcnt >= 8:
                 white_txt_words += wcnt
-                if white_first_off == -1:
-                    white_first_off = wm.start()
+                white_offsets.append(wm.start())
         if white_txt_words >= 20:
-            _add(
-                findings, "IN.invisible_text", "Integrity", "FAIL",
-                f"Detected {white_txt_words} word(s) inside \\textcolor{{white}}{{...}} in main LaTeX body.",
-                search="\\textcolor{white}", source_loc=_loc_off(white_first_off),
-            )
+            for offset in white_offsets:
+                _add(
+                    findings, "IN.invisible_text", "Integrity", "FAIL",
+                    f"Detected {white_txt_words} word(s) inside \\textcolor{{white}}{{...}} in LaTeX.",
+                    search="\\textcolor{white}", source_loc=_loc_off(offset),
+                    zone="appendix" if 0 <= app_idx <= offset else "main",
+                )
 
     if parsed.dropped_small_prose_words >= 80:
         _add(
@@ -323,36 +330,36 @@ def run_zlab_checks(
                     search=f"\\section{{{m.group(1)}}}", location="Conclusion", source_loc=_loc_off(m.start()),
                 )
 
-        for m in re.finditer(r"\\subsubsection\*?\{([^}]+)\}", tex_main):
+        for m in re.finditer(r"\\subsubsection\*?\{([^}]+)\}", tex_spot):
             _add(
                 findings, "S.12", "Structure", "FAIL",
-                f"Uses \\subsubsection{{{m.group(1)}}} in main body (zlab S.12 forbids subsubsections).",
-                search=m.group(0), location="Main body", source_loc=_loc_off(m.start()),
+                f"Uses \\subsubsection{{{m.group(1)}}} (zlab S.12 forbids subsubsections).",
+                search=m.group(0), location="Appendix" if 0 <= app_idx <= m.start() else "Main body", source_loc=_loc_off(m.start()),
             )
-        all_main_secs = list(re.finditer(r"\\section\*?\{([^}]+)\}", tex_main))
+        all_main_secs = list(re.finditer(r"\\section\*?\{([^}]+)\}", tex_spot))
         for i, sm in enumerate(all_main_secs):
-            s_end = all_main_secs[i + 1].start() if i + 1 < len(all_main_secs) else len(tex_main)
-            subs = list(re.finditer(r"\\subsection\*?\{([^}]+)\}", tex_main[sm.end():s_end]))
+            s_end = all_main_secs[i + 1].start() if i + 1 < len(all_main_secs) else len(tex_spot)
+            subs = list(re.finditer(r"\\subsection\*?\{([^}]+)\}", tex_spot[sm.end():s_end]))
             if len(subs) == 1:
                 _add(
                     findings, "S.12", "Structure", "FAIL",
                     f"Section '{sm.group(1)}' contains only one lone subsection '{subs[0].group(1)}' (zlab S.12: merge or add another).",
-                    search=f"\\subsection{{{subs[0].group(1)}}}", location=sm.group(1),
+                    search=f"\\subsection{{{subs[0].group(1)}}}", location=("Appendix · " if 0 <= app_idx <= sm.start() else "") + sm.group(1),
                     source_loc=_loc_off(sm.end() + subs[0].start()),
                 )
 
     # =========================================================
     # 2. LANGUAGE (L.1, L.2, L.5, L.6, L.8, L.9, L.10)
     # =========================================================
-    prose_src = _strip_math_and_cmds_for_prose(tex_main) if tex_main else " ".join(p.text for p in parsed.paragraphs if p.zone == "main_core")
-    full_prose_pdf = " ".join(p.text for p in parsed.paragraphs if p.zone in ("abstract", "main_core"))
+    blocks = list(spot_blocks(parsed))
+    full_prose_pdf = "\n\n".join(p.text for p in blocks)
+    prose_src = _strip_math_and_cmds_for_prose(tex_spot) if tex_spot else full_prose_pdf
 
     def prose_location(offset):
-        for p in parsed.paragraphs:
-            if p.zone in ("abstract", "main_core"):
-                if offset < len(p.text):
-                    return f"p.{p.page_start} {p.section}"
-                offset -= len(p.text) + 1
+        for p in blocks:
+            if offset < len(p.text):
+                return f"{prefix(p)}p.{p.page_start} {p.section}"
+            offset -= len(p.text) + 2
         return ""
 
     wordy_pats = [
@@ -386,7 +393,8 @@ def run_zlab_checks(
         r"\b(commonly assumed|widely believed|widely accepted|well[- ]known|generally assumed|conventional wisdom|commonly thought)\b",
         re.I,
     )
-    for sent in re.split(r"(?<=[.!?])\s+|\n\n+", prose_src):
+    for sentence in re.finditer(r".+?(?:(?<=[.!?])(?=\s)|(?=\n\n)|\Z)", prose_src, re.S):
+        sent = sentence[0]
         m = uncited_re.search(sent)
         if not m:
             continue
@@ -401,7 +409,9 @@ def run_zlab_checks(
             _add(
                 findings, "L.5", "Language", "WARN",
                 f"Consensus claim '{m.group(0)}' appears without a citation in the same sentence.",
-                search=sent.strip()[:120], match=m[0], source_loc=_loc_q(sent.strip()[:90]),
+                search=sent.strip()[:120], match=m[0],
+                location="" if tex_spot else prose_location(sentence.start()+m.start()),
+                source_loc=_loc_off(sentence.start()+m.start()),
             )
 
     ai_only_re = re.compile(
@@ -413,8 +423,8 @@ def run_zlab_checks(
         _add(findings, "L.6", "Language", "WARN", f"Clichéd AI-sounding word '{m.group(0)}' (zlab L.6).", search=ctx, match=m[0], location=prose_location(m.start()), source_loc=_loc_q(ctx))
 
     # L.8 Contractions (checked across main body AND appendix; normalizes curly apostrophes and ignores quoted examples)
-    all_prose_pdf = " ".join(p.text for p in parsed.paragraphs if p.zone in ("abstract", "main_core", "appendix"))
-    all_prose_unquoted = re.sub(r"(?:“[^”]{1,240}”|\"[^\"]{1,240}\"|``[^']{1,240}'')", " ", all_prose_pdf)
+    all_prose_pdf = full_prose_pdf
+    all_prose_unquoted = re.sub(r"(?:“[^”]{1,240}”|\"[^\"]{1,240}\"|``[^']{1,240}'')", mask, all_prose_pdf)
     all_prose_norm_apos = all_prose_unquoted.replace("’", "'").replace("‘", "'")
     contr_re = re.compile(
         r"\b(?:isn't|aren't|wasn't|weren't|don't|doesn't|didn't|won't|wouldn't|can't|couldn't|shouldn't|hasn't|haven't|hadn't|it's|that's|there's|we're|they're|you're|we've|they've|let's)\b",
@@ -422,15 +432,17 @@ def run_zlab_checks(
     )
     for m in contr_re.finditer(all_prose_norm_apos):
         ctx = all_prose_norm_apos[max(0, m.start() - 25):min(len(all_prose_norm_apos), m.end() + 35)].strip()
-        _add(findings, "L.8", "Language", "WARN", f"Contraction '{m.group(0)}' in academic prose (zlab L.8: expand unless inside a verbatim quote).", search=ctx, match=m[0], source_loc=_loc_q(ctx))
+        _add(findings, "L.8", "Language", "WARN", f"Contraction '{m.group(0)}' in academic prose (zlab L.8: expand unless inside a verbatim quote).", search=ctx, match=m[0], location=prose_location(m.start()), source_loc=_loc_q(ctx))
 
-    _, unexp_acrs = find_acronyms_and_definitions(full_prose_pdf)
+    # Split small caps can look like multiple undefined acronyms.
+    acr_text = re.sub(r"\b[A-Z]\s+[A-Z]{2,}(?:\s+(?:[-‐‑]\s*)?[A-Z]\s+[A-Z]{2,})+\b", mask, full_prose_pdf)
+    _, unexp_acrs = find_acronyms_and_definitions(acr_text)
     for item in unexp_acrs:
         _add(
             findings, "L.9", "Language", "WARN",
             f"Acronym '{item['acronym']}' appears without an adjacent full-name expansion or citation at first use.",
             search=item["context"], match=item["acronym"],
-            location=prose_location(full_prose_pdf.index(item["context"]) + item["context"].index(item["acronym"])),
+            location=prose_location(acr_text.index(item["context"]) + item["context"].index(item["acronym"])),
             source_loc=_loc_q(item["context"]),
         )
 
@@ -442,8 +454,8 @@ def run_zlab_checks(
     # 3. FORMATTING & CONSISTENCY (F.1 - F.9)
     # =========================================================
     if tex_nc:
-        eg_ital = len(re.findall(r"\\(?:emph|textit)\{(?:e\.g\.|i\.e\.)", tex_nc))
-        eg_plain = len(re.findall(r"(?<!\{)\b(?:e\.g\.|i\.e\.)", tex_nc))
+        eg_ital = len(re.findall(r"\\(?:emph|textit)\{(?:e\.g\.|i\.e\.)", tex_spot))
+        eg_plain = len(re.findall(r"(?<!\{)\b(?:e\.g\.|i\.e\.)", tex_spot))
         if eg_ital > 0 and eg_plain > 0:
             _add(
                 findings, "F.1", "Formatting", "WARN",
@@ -451,15 +463,15 @@ def run_zlab_checks(
                 search="e.g.",
             )
 
-        hyphs = set(re.findall(r"\b([a-z]{3,}-[a-z]{3,})\b", tex_main.lower()))
+        hyphs = set(re.findall(r"\b([a-z]{3,}-[a-z]{3,})\b", tex_spot.lower()))
         for h in sorted(hyphs):
             joined = h.replace("-", "")
             spaced = h.replace("-", " ")
             if h in ("e-mail", "co-author", "t-test"):
                 continue
-            n_h = len(re.findall(r"\b" + re.escape(h) + r"\b", tex_main, re.I))
-            n_j = len(re.findall(r"\b" + re.escape(joined) + r"\b", tex_main, re.I))
-            n_s = len(re.findall(r"\b" + re.escape(spaced) + r"\b", tex_main, re.I))
+            n_h = len(re.findall(r"\b" + re.escape(h) + r"\b", tex_spot, re.I))
+            n_j = len(re.findall(r"\b" + re.escape(joined) + r"\b", tex_spot, re.I))
+            n_s = len(re.findall(r"\b" + re.escape(spaced) + r"\b", tex_spot, re.I))
             if n_h >= 2 and n_j >= 2:
                 _add(findings, "F.1", "Formatting", "WARN", f"Inconsistent hyphenation: '{h}' ({n_h}x) vs '{joined}' ({n_j}x).", search=f"{h} / {joined}")
             elif n_h >= 2 and n_s >= 2 and h.split("-")[0] in {"sub", "multi", "single", "pre", "post", "fine", "red", "raw", "log", "open", "cross"}:
@@ -470,76 +482,76 @@ def run_zlab_checks(
             ctx = prose_src[max(0, m.start() - 30):min(len(prose_src), m.end() + 35)].strip()
             if "& --" in ctx or "-- &" in ctx or "-- \\\\" in ctx or r"\text{--}" in ctx:
                 continue
-            dash_hits.append(ctx)
+            dash_hits.append((ctx, m.start()))
         if len(dash_hits) > 2:
-            _add(findings, "F.2", "Formatting", "WARN", f"Found {len(dash_hits)} punctuation dashes (--- / -- / —); zlab F.2 recommends at most a couple.", search=dash_hits[0], source_loc=_loc_q(dash_hits[0]))
+            for ctx, offset in dash_hits:
+                _add(findings, "F.2", "Formatting", "WARN", f"Found {len(dash_hits)} punctuation dashes (--- / -- / —); zlab F.2 recommends at most a couple.", search=ctx, source_loc=_loc_off(offset))
 
-        for p in parsed.paragraphs:
-            if p.zone == "main_core" and len(p.inline_bold_phrases) >= 3:
-                _add(
-                    findings, "F.3", "Formatting", "WARN",
-                    f"Paragraph has {len(p.inline_bold_phrases)} inline bold spans ({', '.join(p.inline_bold_phrases[:4])}); zlab F.3 warns against bold overuse.",
-                    search=p.text[:100], location=f"p.{p.page_start} ({p.section})", source_loc=_loc_q(p.text[:90]),
-                )
+    for p in parsed.paragraphs:
+        if spot_prose(p) and len(p.inline_bold_phrases) >= 3:
+            _add(
+                findings, "F.3", "Formatting", "WARN",
+                f"Paragraph has {len(p.inline_bold_phrases)} inline bold spans ({', '.join(p.inline_bold_phrases)}); zlab F.3 warns against bold overuse.",
+                search=p.text[:100], location=f"{prefix(p)}p.{p.page_start} ({p.section})", source_loc=_loc_q(p.text[:90]),
+            )
 
-        mid_proper = set(re.findall(r"(?<=[a-z]\s)([A-Z][a-z]{3,})\b", full_prose_pdf))
-        common_cap_ok = {"Table", "Figure", "Section", "Appendix", "Equation", "Algorithm", "First", "Second", "Third", "Across", "Adding", "Removing", "Excluding", "Comparing", "Isolating"}
-        for m in re.finditer(r"[a-z]:\s+([A-Z][a-z]{3,})\b", full_prose_pdf):
-            w = m.group(1)
-            if w in common_cap_ok or w in mid_proper:
-                continue
-            ctx = full_prose_pdf[max(0, m.start() - 25):min(len(full_prose_pdf), m.end() + 35)].strip()
-            _add(findings, "F.4", "Formatting", "INFO", f"Capitalized word '{w}' after colon (zlab F.4: avoid unnecessary capitalization after colons).", search=ctx, source_loc=_loc_q(ctx))
+    mid_proper = set(re.findall(r"(?<=[a-z]\s)([A-Z][a-z]{3,})\b", full_prose_pdf))
+    common_cap_ok = {"Table", "Figure", "Section", "Appendix", "Equation", "Algorithm", "First", "Second", "Third", "Across", "Adding", "Removing", "Excluding", "Comparing", "Isolating"}
+    for m in re.finditer(r"[a-z]:\s+([A-Z][a-z]{3,})\b", full_prose_pdf):
+        w = m.group(1)
+        if w in common_cap_ok or w in mid_proper:
+            continue
+        ctx = full_prose_pdf[max(0, m.start() - 25):min(len(full_prose_pdf), m.end() + 35)].strip()
+        _add(findings, "F.4", "Formatting", "INFO", f"Capitalized word '{w}' after colon (zlab F.4: avoid unnecessary capitalization after colons).", search=ctx, location=prose_location(m.start()), source_loc=_loc_q(ctx))
 
+    if tex_spot:
         p_heads = []
-        for pm in re.finditer(r"\\paragraph\{", tex_nc):
-            ph, _ = _extract_braced_from(tex_nc, pm.end() - 1)
+        for pm in re.finditer(r"\\paragraph\{", tex_spot):
+            ph, _ = _extract_braced_from(tex_spot, pm.end() - 1)
             if ph.strip():
                 p_heads.append((ph.strip(), pm.start()))
         if p_heads:
             with_dot = [(h, o) for h, o in p_heads if h.endswith((".", "?", "!", ":"))]
             no_dot = [(h, o) for h, o in p_heads if not h.endswith((".", "?", "!", ":"))]
             if with_dot and no_dot:
+                for heading, offset in no_dot:
+                    _add(
+                        findings, "F.5", "Formatting", "WARN",
+                        f"Inconsistent \\paragraph{{}} ending punctuation: {len(with_dot)} end with punctuation vs {len(no_dot)} without.",
+                        search=f"\\paragraph{{{heading}}}", source_loc=_loc_off(offset),
+                    )
+
+        prec_hits = list(re.finditer(r"\b\d+\.\d{2}\s*\\%", tex_spot))
+        for m in prec_hits:
+            _add(findings, "F.6", "Formatting", "WARN", "Use one decimal for percentages.",
+                 search=m[0], source_loc=_loc_off(m.start()))
+
+        math_pct = list(re.finditer(r"\$\d+(?:\.\d+)?\\%\$", prose_src))
+        plain_pct = list(re.finditer(r"(?<!\$)\b\d+(?:\.\d+)?\\%(?!\$)", prose_src))
+        if len(math_pct) >= 2 and len(plain_pct) >= 2:
+            for m in sorted(math_pct + plain_pct, key=lambda m: m.start()):
                 _add(
-                    findings, "F.5", "Formatting", "WARN",
-                    f"Inconsistent \\paragraph{{}} ending punctuation: {len(with_dot)} end with punctuation vs {len(no_dot)} without.",
-                    search=f"\\paragraph{{{no_dot[0][0]}}}", source_loc=_loc_off(no_dot[0][1]),
+                    findings, "F.7", "Formatting", "WARN",
+                    f"Mixed percentages in prose ({len(math_pct)} math-mode and {len(plain_pct)} plain).",
+                    search=m[0], source_loc=_loc_off(m.start()),
                 )
 
-        prec_hits = list(re.finditer(r"\b\d+\.\d{2}\s*\\%", tex_main))
-        if prec_hits:
-            samples = ", ".join(m.group(0).replace("\\%", "%") for m in prec_hits[:6])
-            _add(
-                findings, "F.6", "Formatting", "WARN",
-                f"Found {len(prec_hits)} two-decimal percentages in main body ({samples}); zlab F.6 recommends 1 decimal (e.g., 81.2%).",
-                search=prec_hits[0].group(0), source_loc=_loc_off(prec_hits[0].start()),
-            )
-
-        math_pct = re.findall(r"\$\d+(?:\.\d+)?\\%\$", prose_src)
-        plain_pct = re.findall(r"(?<!\$)\b\d+(?:\.\d+)?\\%(?!\$)", prose_src)
-        if len(math_pct) >= 2 and len(plain_pct) >= 2:
-            _add(
-                findings, "F.7", "Formatting", "WARN",
-                f"Mixed math-mode and plain-text percentages in prose: {len(math_pct)} math-mode (e.g., {math_pct[0]}) vs {len(plain_pct)} plain (e.g., {plain_pct[0]}).",
-                search=math_pct[0],
-            )
-
-        prose_no_tt = re.sub(r"\\texttt\{[^{}]*\}", " ", prose_src)
-        prose_no_tt = re.sub(r"\\verb\|[^|]*\|", " ", prose_no_tt)
+        prose_no_tt = re.sub(r"\\texttt\{[^{}]*\}", mask, prose_src)
+        prose_no_tt = re.sub(r"\\verb\|[^|]*\|", mask, prose_no_tt)
         sq_matches = list(re.finditer(r'(?<!\\)"[A-Za-z][^"\n]{1,40}"', prose_no_tt))
-        if sq_matches:
+        for m in sq_matches:
             _add(
                 findings, "F.8", "Formatting", "WARN",
                 f"Found {len(sq_matches)} straight ASCII quote(s) in prose (use LaTeX ``...'' instead of \"...\").",
-                search=sq_matches[0].group(0), source_loc=_loc_q(sq_matches[0].group(0)),
+                search=m.group(0), source_loc=_loc_off(m.start()),
             )
 
-        no_tilde = list(re.finditer(r"\b(?:Figure|Fig\.|Table|Tab\.|Section|Sec\.|Appendix|Equation|Eq\.)[ \t]+\\ref\{[^}]+\}", tex_main))
-        if no_tilde:
+        no_tilde = list(re.finditer(r"\b(?:Figure|Fig\.|Table|Tab\.|Section|Sec\.|Appendix|Equation|Eq\.)[ \t]+\\ref\{[^}]+\}", tex_spot))
+        for m in no_tilde:
             _add(
                 findings, "F.9", "Formatting", "WARN",
                 f"Found {len(no_tilde)} cross-reference(s) using regular space instead of non-breaking '~' before \\ref (prevents orphan 'Figure' at line end).",
-                search=no_tilde[0].group(0), source_loc=_loc_off(no_tilde[0].start()),
+                search=m.group(0), source_loc=_loc_off(m.start()),
             )
 
     # =========================================================
@@ -551,45 +563,48 @@ def run_zlab_checks(
                    else "Review the word split across the final two lines.")
         _add(findings, rule, "Layout", "WARN", message, search=quote, location=loc,
              source_loc=_loc_q(text[-80:]))
-    widow_paras = [p for p in parsed.paragraphs if p.zone == "main_core" and p.is_widow_para and not any(tails(p))]
+    widow_paras = [p for p in parsed.paragraphs if p.is_widow_para and not any(tails(p))
+                   and prose_ending(p) and p.col >= 0 and p.end_col >= 0]
     for wp in widow_paras:
         _add(
             findings, "LA.1c", "Layout", "WARN",
             f"Widow paragraph: final single line spills alone onto p.{wp.page_end} col {wp.end_col}.",
-            search=wp.last_line_text or wp.text[-80:], location=f"p.{wp.page_end} ({wp.section})",
+            search=wp.last_line_text or wp.text[-80:], location=f"{prefix(wp)}p.{wp.page_end} ({wp.section})",
             source_loc=_loc_q(wp.text[-80:]),
         )
     for oh in parsed.orphan_headings:
         _add(
             findings, "LA.2", "Layout", "WARN",
             f"Orphan heading near bottom of p.{oh['page']} col {oh['col']} with <=1 body line below it.",
-            search=oh["heading"], location=f"p.{oh['page']}", source_loc=_loc_q(oh["heading"]),
+            search=oh["heading"], zone=oh.get("zone"), location=f"p.{oh['page']}", source_loc=_loc_q(oh["heading"]),
         )
     # LA.3 Overfull hbox: prefer compiler-verified fresh main.log overfulls, plus PDF geometry fallback
-    used_log_ov = False
+    logged = set()
     if tex_proj and tex_proj.log_path and tex_proj.log_overfulls:
         pdf_p = Path(parsed.path)
         if not pdf_p.exists() or tex_proj.log_path.stat().st_mtime >= pdf_p.stat().st_mtime - 5.0:
-            used_log_ov = True
             for lov in tex_proj.log_overfulls:
-                _add(
-                    findings, "LA.3", "Layout", "WARN",
-                    f"Compiler-reported Overfull \\hbox (+{lov['over_pt']}pt too wide) in paragraph at {tex_proj.root_tex.name}:{lov['line_start']}-{lov['line_end']}.",
-                    location=f"{tex_proj.root_tex.name}:{lov['line_start']}",
-                    source_loc=f"{tex_proj.root_tex.name}:{lov['line_start']}",
-                )
-    if not used_log_ov:
-        for ov in parsed.overfull_lines:
-            _add(
-                findings, "LA.3", "Layout", "WARN",
-                f"Overfull line extends +{ov['over_pt']}pt past right margin on p.{ov['page']} col {ov['col']}.",
-                search=ov["quote"], location=f"p.{ov['page']}", source_loc=_loc_q(ov["quote"]),
-            )
+                name = lov.get("file") or tex_proj.root_tex.name
+                start, end = lov["line_start"], lov["line_end"]
+                logged.add((name, start, end))
+                _add(findings, "LA.3", "Layout", "WARN",
+                     f"Compiler-reported Overfull \\hbox (+{lov['over_pt']}pt too wide).",
+                     location=f"{name}:{start}-{end}", source_loc=f"{name}:{start}")
+    for ov in parsed.overfull_lines:
+        source = _loc_q(ov["quote"])
+        file, _, line = source.rpartition(":")
+        if line.isdigit() and any(file == f and a <= int(line) <= b for f, a, b in logged):
+            continue
+        _add(findings, "LA.3", "Layout", "WARN",
+             f"Overfull {ov['kind']} extends +{ov['over_pt']}pt past right margin.",
+             search=ov["quote"], location=f"p.{ov['page']} col {ov['col']}", source_loc=source, zone=ov["zone"])
     for hl in parsed.hyphen_ladders:
+        if hl["count"] < 4:
+            continue
         _add(
-            findings, "LA.4", "Layout", "INFO",
+            findings, "LA.4", "Layout", "WARN",
             f"Hyphen ladder: {hl['count']} consecutive lines end with '-' on p.{hl['page']} col {hl['col']}.",
-            search=hl["quote"], location=f"p.{hl['page']}",
+            search=hl["quote"], zone=hl["zone"], location=f"p.{hl['page']}",
         )
 
     # =========================================================
@@ -626,7 +641,8 @@ def run_zlab_checks(
         raw_cites = list(re.finditer(r"\\cite\{[^}]+\}", tex_nc))
         citep_cnt = len(re.findall(r"\\citep(?:\[[^\]]*\])*\{", tex_nc))
         if raw_cites and r"\usepackage" in tex_nc and "acl" in tex_nc and citep_cnt == 0:
-            _add(findings, "C.5", "Citations", "WARN", f"Uses raw \\cite{{}} ({len(raw_cites)}x) under acl.sty instead of explicit \\citep{{}} / \\citet{{}} (zlab C.5).", search=raw_cites[0].group(0), source_loc=_loc_off(raw_cites[0].start()))
+            for m in raw_cites:
+                _add(findings, "C.5", "Citations", "WARN", f"Uses raw \\cite{{}} ({len(raw_cites)}x) under acl.sty instead of explicit \\citep{{}} / \\citet{{}} (zlab C.5).", search=m.group(0), source_loc=_loc_off(m.start()))
         # C.5: \citep used as grammatical component (author-year ONLY! In numeric natbib `in [29]` is valid prose!)
         is_numeric_cites = (
             parsed.citation_style == "numbered"
@@ -657,8 +673,9 @@ def run_zlab_checks(
             )
         if bib_by_key:
             missing_bib_keys = sorted(k for k in (cited_keys_in_tex | nocite_keys_in_tex) if k not in bib_by_key)
-            if missing_bib_keys:
-                _add(findings, "C.7", "Citations", "FAIL", f"{len(missing_bib_keys)} citation key(s) in TeX not found in .bib: {', '.join(missing_bib_keys[:6])}.", search=missing_bib_keys[0], source_loc=_loc_q(missing_bib_keys[0]), confirmed=True)
+            for key in missing_bib_keys:
+                _add(findings, "C.7", "Citations", "FAIL", "Citation keys not found in the bibliography.",
+                     search=key, source_loc=_loc_q(key), confirmed=True)
 
             out_of_order = []
             for m in re.finditer(r"\\cite[pt]?(?:\[[^\]]*\])*\{([^}]+)\}", tex_nc):
@@ -693,20 +710,25 @@ def run_zlab_checks(
                 seen_titles[t_norm] = (e["key"], f"{e['file']}:{e['line']}")
             bt = e["fields"].get("booktitle", "")
             if len(bt) > 25 and re.search(r"proceedings|advances|international|annual meeting", bt, re.I):
-                full_conf_entries.append((e["key"], f"{e['file']}:{e['line']}", bt[:40]))
+                full_conf_entries.append(e)
             if any(k in e["fields"] for k in ("pages", "volume", "number")):
-                vol_page_entries.append(e["key"])
+                vol_page_entries.append(e)
             if "arxiv" in (e["fields"].get("journal", "") + e["fields"].get("eprint", "")).lower():
-                arxiv_entries.append(e["key"])
-        if full_conf_entries:
-            _add(findings, "C.6", "Citations", "WARN", f"{len(full_conf_entries)}/{len(active_bib)} cited bib entries use full conference names instead of short abbreviations (e.g., {full_conf_entries[0][0]}: '{full_conf_entries[0][2]}...').", search=full_conf_entries[0][0], location=full_conf_entries[0][1], source_loc=full_conf_entries[0][1])
-        if vol_page_entries:
-            _add(findings, "C.6", "Citations", "INFO", f"{len(vol_page_entries)} cited bib entries include volume/pages fields ({', '.join(vol_page_entries[:5])}).", search=vol_page_entries[0])
-        if arxiv_entries:
-            _add(findings, "C.6", "Citations", "INFO", f"{len(arxiv_entries)} cited arXiv preprints ({', '.join(arxiv_entries[:5])}); verify none has a published conference version.", search=arxiv_entries[0])
+                arxiv_entries.append(e)
+
+        def bib_locations(entries, severity, message):
+            for entry in entries:
+                _add(findings, "C.6", "Citations", severity, message, search=entry["key"],
+                     source_loc=f"{entry['file']}:{entry['line']}")
+
+        bib_locations(full_conf_entries, "WARN",
+                      f"{len(full_conf_entries)}/{len(active_bib)} cited entries use full conference names.")
+        bib_locations(vol_page_entries, "INFO", "Cited entries include volume or page fields.")
+        bib_locations(arxiv_entries, "INFO", "Check cited preprints for published versions.")
         misc_entries = [e for e in active_bib if e["type"] in ("misc", "online", "unpublished")]
-        if len(misc_entries) >= 5 and len(misc_entries) / max(1, len(active_bib)) >= 0.18:
-            _add(findings, "C.6", "Citations", "WARN", f"{len(misc_entries)}/{len(active_bib)} ({len(misc_entries)/len(active_bib)*100:.0f}%) cited bib entries are @misc/web links ({', '.join(e['key'] for e in misc_entries[:5])}); peer-reviewed venue ratio is low.", search=misc_entries[0]["key"], location=f"{misc_entries[0]['file']}:{misc_entries[0]['line']}")
+        if len(misc_entries) >= 5 and len(misc_entries) / len(active_bib) >= 0.18:
+            bib_locations(misc_entries, "WARN",
+                          f"{len(misc_entries)}/{len(active_bib)} cited entries are web or unpublished sources.")
 
     # =========================================================
     # 6. APPENDIX FORMAT & NAVIGATION (Per policy: NO length/sparse-page/density penalties!)
@@ -829,7 +851,7 @@ def run_zlab_checks(
 
         doc_start_ref = tex_ref_scan.find(r"\begin{document}")
         body_for_labels = tex_ref_scan[doc_start_ref:] if doc_start_ref != -1 else tex_ref_scan
-        label_counts: collections.Counter = collections.Counter()
+        definitions = collections.defaultdict(list)
 
         def float_zone(offset: int) -> str:
             return "appendix" if 0 <= app_idx <= offset else "main"
@@ -844,7 +866,7 @@ def run_zlab_checks(
                 labels.add(lk)
                 label_offsets.setdefault(lk, lm.start())
                 if doc_start_ref == -1 or lm.start() >= doc_start_ref:
-                    label_counts[lk] += 1
+                    definitions[lk].append(lm.start())
         for lm in re.finditer(r"\blabel\s*=\s*\{([^}]+)\}", body_for_labels):
             lk = lm.group(1).strip()
             if lk and "#" not in lk and "\\" not in lk:
@@ -852,7 +874,7 @@ def run_zlab_checks(
                 label_offsets.setdefault(lk, max(0, doc_start_ref) + lm.start())
 
         ref_names: set[str] = set()
-        ref_first_off: dict[str, int] = {}
+        ref_offsets = collections.defaultdict(set)
         for m in _ref_cmd_re.finditer(tex_ref_scan):
             if _in_ref_def(m.start()):
                 continue
@@ -863,7 +885,7 @@ def run_zlab_checks(
                 k = part.strip()
                 if k:
                     ref_names.add(k)
-                    ref_first_off.setdefault(k, m.start())
+                    ref_offsets[k].add(m.start())
         for m in _ref_range_re.finditer(tex_ref_scan):
             if _in_ref_def(m.start()):
                 continue
@@ -873,7 +895,7 @@ def run_zlab_checks(
                 k = raw_arg.strip()
                 if k:
                     ref_names.add(k)
-                    ref_first_off.setdefault(k, m.start())
+                    ref_offsets[k].add(m.start())
 
         # Expand reference wrapper macro calls (1-level and nested, including local .sty macros!)
         for resolved_ref, call_off in _expand_ref_macro_calls(tex_ref_scan, ref_macro_meta, skip_defs=True):
@@ -883,31 +905,29 @@ def run_zlab_checks(
                 k = part.strip()
                 if k:
                     ref_names.add(k)
-                    ref_first_off.setdefault(k, call_off)
+                    ref_offsets[k].add(call_off)
 
         missing_labels = sorted(ref_names - labels)
-        already_logged_ap4 = any(f["rule"] == "AP.4" for f in findings)
         pdf_p = Path(parsed.path)
         fresh_log = bool(
             tex_proj and tex_proj.log_path
             and tex_proj.log_path.stat().st_mtime >= (pdf_p.stat().st_mtime - 5.0 if pdf_p.exists() else 0.0)
         )
-        if missing_labels and not already_logged_ap4:
-            # Only downgrade to WARN when a fresh pdflatex .log exists AND reports ZERO undefined references!
-            fresh_clean_log = bool(fresh_log and not tex_proj.log_undef_refs)
-            _add(
-                findings, "AP.4", "Appendix", "WARN" if fresh_clean_log else "FAIL",
-                f"Static \\ref target(s) not matched to a literal \\label{{}}: {', '.join(missing_labels)}"
-                + (" (pdflatex .log shows no undefined refs; likely generated by a macro)." if fresh_clean_log else "."),
-                search=f"{missing_labels[0]}", source_loc=_loc_off(ref_first_off[missing_labels[0]]),
-            )
-        dup_labels = sorted(k for k, c in label_counts.items() if c >= 2)
-        if dup_labels and not fresh_log and not already_logged_ap4:
-            _add(
-                findings, "AP.4", "Integrity", "FAIL",
-                f"Duplicate \\label{{}} definition(s) in LaTeX source: {', '.join(dup_labels[:6])}.",
-                search=f"\\label{{{dup_labels[0]}}}",
-            )
+        fresh_clean_log = bool(fresh_log and not tex_proj.log_undef_refs)
+        for key in missing_labels:
+            for offset in sorted(ref_offsets[key]):
+                _add(
+                    findings, "AP.4", "Appendix", "WARN" if fresh_clean_log else "FAIL",
+                    "Static \\ref target has no literal \\label{}."
+                    + (" The log is clean, so check for macro-generated labels." if fresh_clean_log else ""),
+                    search=key, source_loc=_loc_off(offset), zone=float_zone(offset),
+                )
+        if not fresh_log:
+            for key, offsets in definitions.items():
+                if len(offsets) > 1:
+                    for offset in offsets:
+                        _add(findings, "AP.4", "Integrity", "FAIL", "Duplicate \\label{} in LaTeX source.",
+                             search=f"\\label{{{key}}}", source_loc=_loc_off(offset), zone=float_zone(offset))
 
         # =========================================================
         # 7. FIGURE & TABLE GUIDE DETERMINISTIC CHECKS (FG.1 - FG.9)
@@ -950,14 +970,11 @@ def run_zlab_checks(
             float_issue("FG.1", f"Vertical line '|' in \\multicolumn spec '{m.group(1)}' (zlab Figure Guide: remove all vertical lines).",
                         m.group(0), m.start())
 
-        # FG.2: only inspect active main-body calls (strictly AFTER \begin{document} and outside macro definitions,
-        # so preamble macros invoked only in \appendix are never falsely flagged as main-body rasters!)
-        fg2_start = doc_start_ref if (doc_start_ref != -1 and doc_start_ref < len(tex_main)) else 0
-        for m in re.finditer(r"\\includegraphics\*?(?:\[[^\]]*\])?\{([^}]+\.(?:png|jpg|jpeg))\}", tex_main[fg2_start:], re.I):
+        fg2_start = max(0, doc_start_ref)
+        for m in re.finditer(r"\\includegraphics\*?(?:\[[^\]]*\])?\{([^}]+\.(?:png|jpg|jpeg))\}", tex_spot[fg2_start:], re.I):
             abs_off = fg2_start + m.start()
-            if _in_ref_def(abs_off):
-                continue
-            _add(findings, "FG.2", "Figure/Table", "FAIL", f"Main-body raster image '{m.group(1)}' included instead of vector PDF (zlab Figure Guide: export plots/diagrams as PDF).", search=m.group(0), source_loc=_loc_off(abs_off))
+            if not _in_ref_def(abs_off):
+                float_issue("FG.2", f"Raster image '{m[1]}' included instead of vector PDF.", m[0], abs_off)
 
         fig_tab_labels = {l for l in labels if l.startswith(("fig:", "tab:", "lst:"))}
         for label in sorted(fig_tab_labels - ref_names):
@@ -965,87 +982,85 @@ def run_zlab_checks(
                         f"\\label{{{label}}}", label_offsets[label])
 
     # PDF-level fallback check for rendered unresolved "Section ??" / "Eq. (??)" / "in ??" (e.g. broken \autoref, even without .log!)
-    if not any(f["rule"] == "AP.4" and f.get("confirmed") for f in findings):
-        for p in parsed.paragraphs:
-            if p.zone not in ("abstract", "main_core"):
-                continue
-            qm = re.search(
-                r"\b(?:Section|Sec\.|Figure|Fig\.|Table|Tab\.|Appendix|App\.|Equation|Eq\.|Eqs\.|Algorithm|Alg\.|Theorem|Lemma|Proposition|Corollary|in|of|by|from|see|on|to|at)\s+\(?\?\?\)?(?!\?)",
-                p.text,
-                re.I,
-            )
-            if qm:
-                _add(
-                    findings, "AP.4", "Integrity", "FAIL",
-                    f"Rendered PDF contains unresolved LaTeX reference '{qm.group(0)}'.",
-                    confirmed=True, search=qm.group(0), location=f"p.{p.page_start} ({p.section})", source_loc=_loc_q(qm.group(0)),
-                )
-                break
+    for p in blocks:
+        for qm in re.finditer(r"(?<!\?)\?\?(?!\?)", p.text):
+            context = p.text[max(0, qm.start()-35):qm.end()+15]
+            definite = bool(re.search(
+                r"\b(?:Section|Sec\.|Figure|Fig\.|Table|Tab\.|Appendix|App\.|Equation|Eq\.|Eqs\.|Algorithm|Alg\.|Theorem|Lemma|Proposition|Corollary|in|of|by|from|see|on|to|at)\s+\(?$",
+                p.text[:qm.start()], re.I))
+            _add(findings, "AP.4", "Integrity", "FAIL" if definite else "WARN",
+                 "Rendered PDF contains a possible unresolved reference.", confirmed=definite,
+                 search=context, location=f"{prefix(p)}p.{p.page_start} ({p.section}) char {qm.start()+1}")
+    for t in parsed.tables:
+        if t.zone in ("main_core", "appendix"):
+            for qm in re.finditer(r"(?<!\?)\?\?(?!\?)", t.cell_text):
+                _add(findings, "AP.4", "Integrity", "WARN", "Possible unresolved table reference.",
+                     search="??", location=f"{prefix(t)}Table {t.caption_num} p.{t.page} char {qm.start()+1}")
 
-    # PDF-based Figure & Table checks (work even in PDF-only mode!)
+    mentions = {z: first_mentions(p for p in parsed.paragraphs if p.zone == z and spot_prose(p))
+                for z in ("main_core", "appendix")}
     for cap in parsed.captions:
-        if cap.zone != "main_core":
+        if cap.zone not in ("main_core", "appendix"):
             continue
         pat_word = r"(?:Figure|Fig\.)" if cap.kind == "figure" else (r"(?:Table|Tab\.)" if cap.kind == "table" else r"Listing")
         ref_re = re.compile(rf"\b{pat_word}\s*{re.escape(cap.num)}\b", re.I)
-        first_ref_page = None
-        for p in parsed.paragraphs:
-            if p.zone == "main_core" and ref_re.search(p.text):
-                first_ref_page = p.page_start
-                break
+        first_ref_page, _ = mentions[cap.zone].get((cap.kind, cap.num), (None, ""))
+        if first_ref_page is None:
+            first_ref_page = next((p.page_start for p in parsed.paragraphs
+                                   if p.zone == cap.zone and spot_prose(p) and ref_re.search(p.text)), None)
         if first_ref_page is not None and abs(cap.page - first_ref_page) >= 2:
             _add(
                 findings, "FG.4", "Layout", "WARN",
                 f"{cap.kind.title()} {cap.num} sits on p.{cap.page} but is first referenced on p.{first_ref_page} ({abs(cap.page-first_ref_page)} pages apart; zlab Figure Guide targets <=0.5-1 page).",
-                search=f"{cap.kind.title()} {cap.num}", location=f"p.{cap.page} vs p.{first_ref_page}",
+                search=f"{cap.kind.title()} {cap.num}", zone=cap.zone, location=f"p.{cap.page} vs p.{first_ref_page}",
             )
 
     for t in parsed.tables:
-        if t.zone != "main_core":
+        if t.zone not in ("main_core", "appendix"):
             continue
         if 0 < t.min_font_size < 6.5:
             _add(
                 findings, "FG.6", "Figure/Table", "WARN",
-                f"Main-body Table {t.caption_num} (p.{t.page}) has tiny printed text (min={t.min_font_size:.1f}pt, median={t.med_font_size:.1f}pt across {t.n_cols} cols / {t.n_cells} cells).",
-                search=f"Table {t.caption_num}", location=f"p.{t.page}",
+                f"Table {t.caption_num} (p.{t.page}) has tiny printed text (min={t.min_font_size:.1f}pt, median={t.med_font_size:.1f}pt across {t.n_cols} cols / {t.n_cells} cells).",
+                search=f"Table {t.caption_num}", zone=t.zone, location=f"p.{t.page}",
             )
         elif t.med_font_size > 0 and t.med_font_size / max(1.0, parsed.body_size) < 0.68:
             _add(
                 findings, "FG.6", "Figure/Table", "WARN",
-                f"Main-body Table {t.caption_num} (p.{t.page}) median font is {t.med_font_size:.1f}pt ({t.med_font_size/parsed.body_size:.2f}x body < 0.68x).",
-                search=f"Table {t.caption_num}", location=f"p.{t.page}",
+                f"Table {t.caption_num} (p.{t.page}) median font is {t.med_font_size:.1f}pt ({t.med_font_size/parsed.body_size:.2f}x body < 0.68x).",
+                search=f"Table {t.caption_num}", zone=t.zone, location=f"p.{t.page}",
             )
         h_dots = sorted({tok for c in t.header_cells for tok in find_truncated_dot_abbrs(c)})
         if len(h_dots) >= 2:
             _add(
                 findings, "FG.8", "Figure/Table", "WARN",
-                f"Main-body Table {t.caption_num} (p.{t.page}) uses truncated dot-abbreviations in column headers ({', '.join(h_dots[:8])}); use clean full words or standard symbols.",
-                search=f"Table {t.caption_num}", location=f"p.{t.page}",
+                f"Table {t.caption_num} (p.{t.page}) uses truncated dot-abbreviations in column headers ({', '.join(h_dots)}); use clean full words or standard symbols.",
+                search=f"Table {t.caption_num}", zone=t.zone, location=f"p.{t.page}",
             )
-        if t.n_fill_colors >= 2:
+        if t.n_fill_colors or t.accent_count >= 3:
             _add(
                 findings, "FG.8", "Figure/Table", "WARN",
-                f"Main-body Table {t.caption_num} (p.{t.page}) uses {t.n_fill_colors} distinct background fill colors; keep tables restrained (B&W or single subtle tint).",
-                search=f"Table {t.caption_num}", location=f"p.{t.page}",
+                f"Table {t.caption_num} (p.{t.page}) uses {t.n_fill_colors} heavy fills and {t.accent_count} pale accents. Prefer subtle row shading with at most two accents.",
+                search=f"Table {t.caption_num}", zone=t.zone, location=f"p.{t.page}",
             )
         if 0 < t.row_spacing_ratio < 0.98:
             _add(
                 findings, "FG.8", "Figure/Table", "WARN",
-                f"Main-body Table {t.caption_num} (p.{t.page}) has cramped vertical row spacing ({t.row_spacing_ratio:.2f}x font < 0.99x).",
-                search=f"Table {t.caption_num}", location=f"p.{t.page}",
+                f"Table {t.caption_num} (p.{t.page}) has cramped vertical row spacing ({t.row_spacing_ratio:.2f}x font < 0.99x).",
+                search=f"Table {t.caption_num}", zone=t.zone, location=f"p.{t.page}",
             )
         if 0 < t.col_gap_p25_ratio < 1.15:
             _add(
                 findings, "FG.8", "Figure/Table", "WARN",
-                f"Main-body Table {t.caption_num} (p.{t.page}) has cramped column gaps ({t.col_gap_p25_ratio:.2f}x font < 1.15x).",
-                search=f"Table {t.caption_num}", location=f"p.{t.page}",
+                f"Table {t.caption_num} (p.{t.page}) has cramped column gaps ({t.col_gap_p25_ratio:.2f}x font < 1.15x).",
+                search=f"Table {t.caption_num}", zone=t.zone, location=f"p.{t.page}",
             )
 
     for mf in parsed.mid_page_floats:
         _add(
             findings, "FG.7", "Layout", "WARN",
             f"{mf['quote']} sits mid-page splitting body prose on p.{mf['page']} (prefer top-of-page [t] placement).",
-            search=mf["quote"], location=f"p.{mf['page']}",
+            search=mf["quote"], zone=mf.get("zone"), location=f"p.{mf['page']}",
         )
     fig1_caps = [c for c in parsed.captions if c.zone == "main_core" and c.kind == "figure" and c.num == "1"]
     if fig1_caps and fig1_caps[0].page > 2:
@@ -1072,8 +1087,10 @@ def run_zlab_checks(
     # =========================================================
     if tex_raw:
         todo_matches = list(re.finditer(r"(?<![A-Za-z0-9_])(?:TODO|FIXME|XXX)\b|\\comment\b|\\note\{|\\textcolor\{red\}|\\color\{red\}", tex_raw))
-        if todo_matches:
-            _add(findings, "SUB.3", "Submission", "WARN", f"Found {len(todo_matches)} TODO/FIXME/red-text markers in LaTeX source ({todo_matches[0].group(0)}).", search=todo_matches[0].group(0), source_loc=_loc_off(todo_matches[0].start()))
+        for m in todo_matches:
+            idx = tex_raw.count("\n", 0, m.start())
+            rel, line, _ = tex_proj.line_meta[min(idx, len(tex_proj.line_meta)-1)]
+            _add(findings, "SUB.3", "Submission", "WARN", f"Found {len(todo_matches)} TODO/FIXME/red-text markers in LaTeX source ({m.group(0)}).", search=m.group(0), source_loc=f"{rel}:{line}")
         if tex_proj:
             included = set(re.findall(r"\\includegraphics\*?(?:\[[^\]]*\])?\{([^}]+)\}", tex_nc))
             inc_names = {Path(x.strip()).name for x in included}

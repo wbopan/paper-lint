@@ -334,10 +334,28 @@ def _parse_latex_log(log_path: Path) -> tuple[list[dict[str, Any]], list[str], l
     # TeX wraps log lines at 79 columns! Collapse line-wrapped warnings before extracting undefined refs/cites.
     raw_unwrapped = re.sub(r"\n(?=[a-z0-9`'\-_/])", "", raw)
     raw_sp = re.sub(r"\s+", " ", raw)
-    for m in re.finditer(r"Overfull \\hbox \((\d+(?:\.\d+)?)pt too wide\) in paragraph at lines (\d+)--(\d+)", raw_unwrapped):
-        pts = float(m.group(1))
-        if pts >= 4.0:
-            overfulls.append({"over_pt": round(pts, 1), "line_start": int(m.group(2)), "line_end": int(m.group(3))})
+    # Track nesting, including non-TeX parentheses, so a child closing
+    # returns subsequent diagnostics to its parent file.
+    stack = []
+    tokens = re.compile(
+        r"\((?P<file>[^()\s]+\.tex)\b|[()]|"
+        r"Overfull\s+\\hbox\s+\((?P<pts>\d+(?:\.\d+)?)pt too wide\)\s+"
+        r"(?P<kind>in paragraph|in alignment|detected)\s+at lines?\s+"
+        r"(?P<start>\d+)(?:--(?P<end>\d+))?"
+    )
+    for m in tokens.finditer(raw_unwrapped):
+        if m[0] == ")":
+            if stack:
+                stack.pop()
+        elif m[0].startswith("("):
+            stack.append(m["file"])
+        elif float(m["pts"]) >= 4.0:
+            name = next((x for x in reversed(stack) if x), "")
+            if name:
+                path = Path(name)
+                name = (path.name if path.is_absolute() else path.as_posix())
+            overfulls.append(dict(over_pt=round(float(m["pts"]), 1), file=name, kind=m["kind"],
+                                  line_start=int(m["start"]), line_end=int(m["end"] or m["start"])))
     for src_log in (raw, raw_unwrapped, raw_sp):
         for m in re.finditer(r"LaTeX Warning: Reference `([^']+)' on page \d+ undefined", src_log):
             undef_refs.append(m.group(1).strip())
@@ -920,31 +938,13 @@ def check_tex_pdf_consistency(tex_proj: TexProject, parsed: Any, pdf_path: Path)
         if fatal:
             issues.append(dict(rule="IN.compile", severity="FAIL", category="Integrity",
                                message=fatal.group(), location=tex_proj.log_path.name))
-        if tex_proj.log_undef_refs:
-            issues.append({
-                "rule": "AP.4",
-                "severity": "FAIL",
-                "category": "Integrity",
-                "message": f"pdflatex log reports {len(tex_proj.log_undef_refs)} undefined reference(s): {', '.join(tex_proj.log_undef_refs[:6])}.",
-                "location": tex_proj.log_path.name,
-                "search": tex_proj.log_undef_refs[0],
-            })
-        if tex_proj.log_mult_labels:
-            issues.append({
-                "rule": "AP.4",
-                "severity": "FAIL",
-                "category": "Integrity",
-                "message": f"pdflatex log reports {len(tex_proj.log_mult_labels)} multiply-defined label(s): {', '.join(tex_proj.log_mult_labels[:6])}.",
-                "location": tex_proj.log_path.name,
-                "search": tex_proj.log_mult_labels[0],
-            })
-        if tex_proj.log_undef_cites:
-            issues.append({
-                "rule": "C.7",
-                "severity": "FAIL",
-                "category": "Citations",
-                "message": f"pdflatex log reports {len(tex_proj.log_undef_cites)} undefined citation(s): {', '.join(tex_proj.log_undef_cites[:6])}.",
-                "location": tex_proj.log_path.name,
-                "search": tex_proj.log_undef_cites[0],
-            })
+        for rule, category, keys, problem in (
+            ("AP.4", "Integrity", tex_proj.log_undef_refs, "undefined reference"),
+            ("AP.4", "Integrity", tex_proj.log_mult_labels, "multiply-defined label"),
+            ("C.7", "Citations", tex_proj.log_undef_cites, "undefined citation"),
+        ):
+            for key in keys:
+                issues.append(dict(rule=rule, severity="FAIL", category=category,
+                                   message=f"pdflatex log reports {problem}.",
+                                   location=tex_proj.log_path.name, search=key))
     return issues

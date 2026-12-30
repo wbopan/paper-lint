@@ -120,6 +120,7 @@ def lint_paper(
     prev_json: str | None = None,
     page_limit: int | None = None,
     venue: str | None = None,
+    llm_supplement: bool = False,
 ) -> dict[str, Any]:
     active = set(pillars) if pillars is not None else set(ALL_PILLARS)
     if skip_figlint:
@@ -291,7 +292,7 @@ def lint_paper(
     # Optional LLM semantic enhancer
     llm_res = None
     if enable_llm:
-        llm_res = run_llm_checks(parsed, models=llm_models, api_key=api_key, base_url=base_url)
+        llm_res = run_llm_checks(parsed, models=llm_models, api_key=api_key, base_url=base_url, supplement=llm_supplement)
 
     coverage = {
         "source_mode": "full_project" if tex_proj else "pdf_only",
@@ -412,10 +413,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--no-figlint", action="store_true", help="Skip figure_lint checks")
     ap.add_argument("--llm", action="store_true", help="Enable optional semantic LLM checks (off by default)")
+    ap.add_argument("--llm-supplement", action="store_true", help="Include bounded post-conclusion and appendix evidence with --llm")
     ap.add_argument("--models", help="Comma-separated model IDs for --llm")
     ap.add_argument("--base-url", help="OpenAI-compatible base URL for --llm")
     ap.add_argument("--api-key", help="API key for --llm")
     args = ap.parse_args(argv)
+    if args.llm_supplement and not args.llm:
+        ap.error("--llm-supplement requires --llm")
     if args.page_limit is not None and args.page_limit < 1:
         ap.error("--page-limit must be positive")
 
@@ -436,6 +440,7 @@ def main(argv: list[str] | None = None) -> int:
             name_override=args.name,
             pillars=pillars,
             enable_llm=args.llm,
+            llm_supplement=args.llm_supplement,
             page_limit=args.page_limit,
             venue=args.venue,
             llm_models=models,

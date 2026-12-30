@@ -9,6 +9,7 @@ import pymupdf as pm
 from scipy.ndimage import label
 from skimage.color import rgb2hsv, rgb2lab
 
+from ..layout import prefix
 from .checker import _infer_figure_type_from_geometry
 from .extract import is_rect, is_rounded
 
@@ -84,11 +85,11 @@ def profiles(paper, refs, emit):
     captions = {(c.page, c.num): c.text for c in paper.captions if c.kind == "figure"}
     with pm.open(paper.path) as doc:
         for f in paper.figure_regions:
-            if f.zone != "main_core":
+            if f.zone not in ("main_core", "appendix"):
                 continue
             page = doc[f.page - 1]
             clip = pm.Rect(f.bbox) & page.rect
-            loc = f"Figure {f.caption_num}, p.{f.page}, crop {tuple(round(x, 1) for x in clip)}"
+            loc = prefix(f) + f"Figure {f.caption_num}, p.{f.page}, crop {tuple(round(x, 1) for x in clip)}"
             metrics = dict(words=f.n_words, numbers=f.n_numbers, dot_abbrevs=len(f.dot_abbrs))
             overloaded = sum(v > np.percentile(refs[k], 95) for k, v in metrics.items()) >= 2
             emit(
@@ -145,6 +146,8 @@ def profiles(paper, refs, emit):
                         "Bitmap labels and traces can lose detail at print size.",
                         loc,
                     )
+            if f.zone != "main_core":
+                continue
             color = colors(page, clip, kind)
             if color:
                 emit(

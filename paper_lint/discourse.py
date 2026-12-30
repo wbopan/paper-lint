@@ -4,6 +4,7 @@ import re
 from collections import Counter
 
 from .framing import normalize
+from .layout import prefix, spot_blocks
 from .sections import role
 from .writing_lint.stats import split_sentences
 
@@ -474,14 +475,15 @@ def body(paper, syntax):
     mentions, starts = Counter(), Counter()
     sentences = possible = eligible = comparisons = total = 0
     figures = initial = labels = 0
+    for block in spot_blocks(paper):
+        for m in DOUBLE.finditer(normalize(block.text)):
+            doubles.append(f"{prefix(block)}{location(block, m[0])} {quote(m[0])}")
     for i, p, title, group in grouped(paper):
         if group == "Introduction":
             intro.append(p)
         text = normalize(p.text)
         if p.section in titles and words(text):
             evaluation[p.section] += citation_count(paper, text)
-        for m in DOUBLE.finditer(text):
-            doubles.append(f"{location(p, m[0])} {quote(m[0])}")
         for raw in split_sentences(p.text):
             s = URL.sub(" ", CITE.sub(" ", normalize(raw)))
             tokens = words(s)

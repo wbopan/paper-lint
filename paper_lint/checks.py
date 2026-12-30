@@ -193,6 +193,8 @@ def local_checks(paper, result, refs, venue):
     ts = result["text_stats"]
     parens = ts["evidence"].get("table_long_row_parens", [])
     max_words = result["raw_metrics"].get("table_row_paren_max_words")
+    if parens:
+        max_words = max(x["paren_words"] for x in parens)
     if max_words is not None and np.isfinite(max_words):
         p90 = refs[ts["slice"]]["table_row_paren_max_words"]["p90"]
         yield check(
@@ -201,7 +203,7 @@ def local_checks(paper, result, refs, venue):
             IMPROVE if max_words >= 4 else GOOD,
             f"{max_words:g} words, 2020–2023 P90={p90:g}w",
             "Readers can lose their place when a row label contains a long qualification.",
-            " · ".join(f"{x['table']} p.{x['page']} {x['quote']}" for x in parens[:4])
+            " · ".join(f"{x['table']} p.{x['page']} {x['quote']}" for x in parens)
             or "No long row qualifications",
             "≤3 words",
         )
@@ -249,7 +251,7 @@ def local_checks(paper, result, refs, venue):
             IMPROVE if bursts else GOOD,
             f"{counted(bursts, 'phrase')} occurring ≥4 times on one page",
             "A repeated transition can make successive claims sound interchangeable.",
-            " · ".join(f"p.{p} “{s}” ×{count} ({freq.get(s, 0)}/{n} papers)" for p, s, count, _ in bursts[:4])
+            " · ".join(f"p.{p} “{s}” ×{count} ({freq.get(s, 0)}/{n} papers)" for p, s, count, _ in bursts)
             or f"pp.1–{paper.main_core_end_page}",
             "≥4 on one page and seen in <5% of reference papers",
         )
@@ -259,24 +261,25 @@ def local_checks(paper, result, refs, venue):
             f["reference"] = distribution(f["ratio"], pool)
         raw["figure_fonts"] = fonts
         small = min(fonts, key=lambda f: f["minimum"])
-        value = median(f["ratio"] for f in fonts)
-        pct = distribution(value, pool)["percentile"]
+        ratios = [f["ratio"] for f in fonts if f["zone"] == "main_core"]
+        value = median(ratios) if ratios else None
+        pct = distribution(value, pool)["percentile"] if value is not None else None
         source_warnings = [
-            f["rel_path"]
+            ("Appendix · " if f["zone"] == "appendix" else "") + f["rel_path"] + " " + f.get("source_loc", "")
             for f in result["figlint"]["figures"]
-            if f["zone"] == "main" and any(x["rule"] == "FG.font_size" for x in f.get("zlab_fig_flags", []))
+            if any(x["rule"] == "FG.font_size" for x in f.get("zlab_fig_flags", []))
         ]
         yield check(
             "FG.font_size",
             "Figure type at print size",
             IMPROVE if small["minimum"] < 5 or source_warnings else GOOD,
-            f"Median figure/body ratio {value:.2f} ({scope} P{pct:.0f}), minimum {small['minimum']:.2f} pt (review below 5 pt)",
+            (f"Median figure/body ratio {value:.2f} ({scope} P{pct:.0f}), " if value is not None else "") + f"minimum {small['minimum']:.2f} pt (review below 5 pt)",
             "Small labels are difficult to read at the paper’s printed scale.",
             " · ".join(
                 f"{f['location']} “{f['text']}” {f['minimum']:.2f} pt, {f['ratio']:.2f}× P{f['reference']['percentile']:.0f}"
-                for f in sorted(fonts, key=lambda x: x["minimum"])[:4-len(source_warnings[:3])]
+                for f in sorted(fonts, key=lambda x: x["minimum"])
             )
-            + (" · source " + ", ".join(source_warnings[:3]) if source_warnings else ""),
+            + (" · source " + ", ".join(source_warnings) if source_warnings else ""),
             "≥5 pt and no source font warnings",
         )
 
@@ -287,11 +290,11 @@ def findings(result, paper):
     fig = result["figlint"]
     for x in result["zlab"]["findings"] + ts["evidence"].get("degenerate_prose_flags", []):
         if x["rule"] == "FG.4" and any(
-            x["search"] == f"Table {t['number']}" for t in result["raw_metrics"].get("table_layout", [])
+            x.get("zone") == t.get("zone") and x["search"] == f"Table {t['number']}" for t in result["raw_metrics"].get("table_layout", [])
         ):
             continue
         if x["rule"] == "FG.4" and any(
-            y["rule"] == "LY.float_rhythm"
+            x.get("zone") == "main_core" and y["rule"] == "LY.float_rhythm"
             and y["tier"] == "WARN"
             and any(f["id"] == x["search"] and (f["distance"] or 0) >= 2 for f in y["floats"])
             for y in result["layout_findings"]
@@ -301,7 +304,7 @@ def findings(result, paper):
             f["status"] == "RASTER_ONLY" and f["rel_path"] in x["message"] for f in fig["figures"]
         ):
             continue
-        if x["severity"] != "INFO" or x.get("zone") == "appendix":
+        if x["severity"] != "INFO" or x["rule"] == "F.4":
             yield x
     for x in result["layout_findings"]:
         if x["rule"] == "FG.raster_wrapped" and fig["status"] != "PDF_ONLY_PARTIAL":
@@ -315,7 +318,7 @@ def findings(result, paper):
         main = f["zone"] == "main"
         if not main:
             loc = "Appendix · " + loc
-        if main and f.get("n_measurable_labels") and not f["n_low_contrast_labels"]:
+        if f.get("n_measurable_labels") and not f["n_low_contrast_labels"]:
             yield dict(rule="FG.contrast", severity="INFO", location=loc, category="Figure/Table",
                        message=f"0 of {f['n_measurable_labels']} measured labels below 4.5:1")
         for x in f.get("zlab_fig_flags", []):
@@ -326,7 +329,7 @@ def findings(result, paper):
             yield dict(
                 x,
                 location=loc,
-                severity=x["severity"] if main else "INFO",
+                severity=x["severity"],
                 raw_severity=x["severity"],
                 zone=f["zone"],
                 blocks_gate=False,
@@ -337,7 +340,7 @@ def findings(result, paper):
                 "rule": "FG.file",
                 "location": loc,
                 "message": f["error"],
-                "severity": "FAIL" if main else "INFO",
+                "severity": "FAIL",
             }
     for x in fig["consistency_flags"]:
         if x["severity"] != "INFO":
@@ -374,7 +377,7 @@ def fixed_checks(result, paper):
             quote = item.get("match") or item.get("search") or ""
             if key == "LY.float_rhythm":
                 floats = sorted(item["floats"], key=lambda f: -(f["distance"] or 0))
-                loc = ", ".join(f"**{f['id']} p.{f['page']}** first p.{f['first'] or '?'}" for f in floats[:4])
+                loc = ", ".join(f"**{f['id']} p.{f['page']}** first p.{f['first'] or '?'}" for f in floats)
             if quote and quote not in loc:
                 loc = (loc + " **" + quote + "**").strip()
             loc = loc or f"pp.1–{paper.main_core_end_page}"
@@ -388,9 +391,9 @@ def fixed_checks(result, paper):
         first = next(iter(seen))
         locations = [
             ("" if msg == first or key.startswith(("LA.", "L.", "S.2", "FG.5")) else msg + " ") + loc
-            for msg, locs in seen.items() for loc in dict.fromkeys(locs)
+            for msg, locs in seen.items() for loc in locs
         ]
-        where = " · ".join(locations if key in ("LA.1a", "LA.1b") else locations[:4])
+        where = " · ".join(locations)
         title = (
             category
             if key.startswith("review.") or key[-1].isdigit()
@@ -421,8 +424,6 @@ def fixed_checks(result, paper):
             "C.3": "Review bibliographies with fewer than 35 entries",
             "SUB.1": "Review the last main-text page for overflow or excess space",
         }.get(key, "0 confirmed errors" if hard else x.get("criterion", "Review each occurrence"))
-        if x.get("zone") == "appendix":
-            criterion = "Appendix · informational"
         if key.startswith(("LA.", "L.", "S.2", "FG.5")) and len(locations) > 1:
             first = f"{len(locations)} locations"
         yield check(key, title, status, first, why, where, criterion, hard=hard)
@@ -437,7 +438,7 @@ def semantic_checks(sem, refs):
         STATUS[status],
         f"{counted(hits, 'stack')} of ≥4 components",
         "Readers may need to unpack several modifiers to identify the subject.",
-        " · ".join(hits[:4]) or "Main figure and table captions",
+        " · ".join(hits) or "Figure and table captions",
         criterion,
     )
     titles = {
@@ -570,7 +571,7 @@ def section_checks(values, evidence, refs):
             worst(notes),
             f"{values['footnote_count']} marked notes, {values['footnote_share']:.2f}% of body words",
             "Frequent notes can interrupt the argument.",
-            ", ".join(evidence["notes"].split(", ")[:4]) + (" …" if values["footnote_count"] > 4 else ""),
+            ", ".join(evidence["notes"].split(", ")),
             criteria(notes),
         )
 
@@ -613,7 +614,7 @@ def framing_checks(paper, table_ref):
         IMPROVE if rare else GOOD,
         counted(rare, "matching sentence"),
         "The adverb can leave the intended distinction implicit.",
-        " · ".join(rare[:4]) or "Body prose",
+        " · ".join(rare) or "Body prose",
         "Review any use of cleanly (0/102 in 2020–2022 prose)",
     )
     if paper.abstract_text.strip():
@@ -623,7 +624,7 @@ def framing_checks(paper, table_ref):
             IMPROVE if quotes else GOOD,
             counted(quotes, "matching sentence"),
             "A string of results can obscure the main contribution.",
-            " · ".join(quotes[:4]) or "Abstract",
+            " · ".join(quotes) or "Abstract",
             "Review percentages (18/149) or “We evaluate” (6/149), both 1/149",
         )
     if paper.sections:
@@ -633,7 +634,7 @@ def framing_checks(paper, table_ref):
             IMPROVE if combined else GOOD,
             counted(combined, "combined heading"),
             "Readers often look for a short conclusion.",
-            " · ".join(combined[:4]) or "Main headings",
+            " · ".join(combined) or "Main headings",
             "Review Conclusion and Discussion in either order (6/149 overall, 1/34 NLP)",
         )
 
@@ -650,8 +651,8 @@ def table_layout_check(tables, reference, digest):
         IMPROVE if count else GOOD,
         f"{count}/{len(tables)} to inspect · {n} reference tables",
         "Page turns can separate a claim from its evidence. A large, dark table can be hard to scan.",
-        "\n".join(map(describe_table, sorted(tables, key=lambda t: not t["reasons"])[:4])),
-        "Review |Δ| ≥2 pages (table − first body mention), height and area both >P95, "
+        "\n".join(map(describe_table, sorted(tables, key=lambda t: not t["reasons"]))),
+        "Review |Δ| ≥2 pages (table − first mention within the same zone), height and area both >P95, "
         "or ink >P95 with area >P75. Sizes relative to the text block.",
     )
 
@@ -669,17 +670,17 @@ def visual_checks(paper):
             IMPROVE if full == len(widths) else GOOD,
             f"{single} single, {full}/{len(widths)} full ({full / len(widths):.1%})",
             "All-wide figures can limit placement options. The reference median is 25%. Only 2/28 NLP papers with ≥3 figures use all-wide figures.",
-            " · ".join(x for _, x in widths[:4]),
+            " · ".join(x for _, x in widths),
             "Review 100% full with ≥2 figures in two columns (7/60). Ink span ≤55% single, >60% full.",
         )
-    if any(t.zone == "main_core" for t in paper.tables):
+    if any(t.zone in ("main_core", "appendix") for t in paper.tables):
         yield check(
             "TB.multi_theme",
             "Table focus",
             IMPROVE if focus else GOOD,
             f"{counted(focus, 'table')} to inspect",
             "Different units and header bands can divide the reader’s attention.",
-            " · ".join(focus[:4]) or "Main tables",
+            " · ".join(focus) or "Tables",
             "Review ≥4 metric families, repeated or switched headers or stacked (a)/(b) panels",
         )
     if differences:
@@ -689,7 +690,7 @@ def visual_checks(paper):
             IMPROVE,
             counted(differences, "label difference"),
             "Readers may interpret changed labels as different measures.",
-            " · ".join(differences[:4]),
+            " · ".join(differences),
             "Review changed outcome nouns for the same header prefix or variant labels for the same budget",
         )
 

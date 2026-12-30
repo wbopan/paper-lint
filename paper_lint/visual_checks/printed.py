@@ -9,6 +9,7 @@ from statistics import median
 import numpy as np
 import pymupdf as pm
 
+from ..layout import prefix
 from ..pdf_parser import is_bold_span, is_mono_span
 from .axes import cx, cy, native, supported
 from .figures import palette
@@ -28,9 +29,10 @@ def band_fill(page, box, left, right):
     if clip.height < 4 or clip.width < 10:
         return
     pix = page.get_pixmap(matrix=pm.Matrix(1.5, 1.5), clip=clip, colorspace=pm.csGRAY, annots=False)
-    x = np.flatnonzero(
-        np.frombuffer(pix.samples_mv, np.uint8).reshape(pix.height, pix.width).min(axis=0) < 225
-    )
+    gray = np.frombuffer(pix.samples_mv, np.uint8).reshape(pix.height, pix.width)
+    # Broad pale bands should not define the outermost ink of narrow tables.
+    threshold = np.where((gray < 225).mean(axis=1) > .8, 200, 225)
+    x = np.flatnonzero((gray < threshold[:, None]).any(axis=0))
     if len(x):
         return round(float(x[-1] - x[0] + 1) / (1.5 * round(right - left, 2)), 4)
 
@@ -500,10 +502,11 @@ def ink_height(rgb, pix, cols, ss, box, em):
 def measure(p):
     samples = defaultdict(list)
     caps = [c for c in p.captions if c.zone == "main_core" and c.kind in ("figure", "table")]
+    app_caps = [c for c in p.captions if c.zone == "appendix" and c.kind in ("figure", "table")]
     page_ids = defaultdict(list)
     for kind, objects in (("figure", p.figure_regions), ("table", p.tables)):
         for obj in objects:
-            if obj.zone == "main_core":
+            if obj.zone in ("main_core", "appendix"):
                 page_ids[obj.page].append((obj, kind))
     reach = []
     wide_pages = set()
@@ -517,7 +520,9 @@ def measure(p):
             return {}, {}, []
         width = median(c.width for c in cols)
         em = p.body_size
-        for i in range(1, p.main_core_end_page + 1):
+        for i in range(1, len(doc) + 1):
+            if getattr(p, "ref_start_page", None) and p.ref_start_page < i < (p.app_start_page or len(doc)+1):
+                continue
             page = doc[i - 1]
             ss = list(text(page, directions=True))
             raw = page.get_links()
@@ -528,35 +533,39 @@ def measure(p):
             if page_ids[i]:
                 graphics.extend(pm.Rect(im["bbox"]) for im in page.get_image_info())
             here = [c for c in caps if c.page == i]
-            if {(c.num, c.kind) for c in here} != {(o.caption_num, k) for o, k in page_ids[i]}:
+            app = [c for c in app_caps if c.page == i]
+            if {(c.num, c.kind) for c in here} != {(o.caption_num, k) for o, k in page_ids[i] if o.zone == "main_core"}:
                 missing.add(i)
             for obj, kind in page_ids[i]:
-                choices = [c for c in here if c.num == obj.caption_num and c.kind == kind]
+                main = obj.zone == "main_core"
+                choices = [c for c in (here if main else app) if c.num == obj.caption_num and c.kind == kind]
                 b = pm.Rect(obj.bbox) & page.rect
                 if len(choices) > 1:
                     choices = [min(choices, key=lambda c: max(0, c.bbox[1] - b.y1, b.y0 - c.bbox[3]))]
                 if b.is_empty or not choices:
-                    missing.add(i)
+                    if main:
+                        missing.add(i)
                     continue
                 cap = pm.Rect(choices[0].bbox)
                 spans = [s for s in ss if inside(s, b)]
-                loc = f"{kind.title()} {obj.caption_num} p.{i}"
-                items.append((b | cap, kind))
+                loc = prefix(obj) + f"{kind.title()} {obj.caption_num} p.{i}"
+                if main:
+                    items.append((b | cap, kind))
                 full = wide(b, cap, cols)
-                if full and 2 <= i <= 7:
+                if main and full and 2 <= i <= 7:
                     wide_pages.add(i)
                 if kind == "table":
                     if full and spans:
                         fill = band_fill(page, b, cols[0].x0, cols[-1].x1)
                         if fill is not None:
                             samples["TB.narrow_fill"].append((fill, loc))
-                    seam = optical(page, b, spans, lines)
+                    seam = optical(page, b, spans, lines) if main else None
                     if seam is not None:
                         samples["seam.optical"].append((seam, loc))
                     continue
-                others = [c for c in here if c not in choices]
+                others = [c for c in (here if main else app) if c not in choices]
                 b, slot = figure_box(
-                    b, cap, cols, full, others, ss, em, [v for v, k in page_ids[i] if k == "figure"], graphics
+                    b, cap, cols, full, others, ss, em, [v for v, k in page_ids[i] if k == "figure" and v.zone == obj.zone], graphics
                 )
                 for other in others:
                     if b.intersects(other.bbox) and other.bbox[3] < cy(b):
@@ -567,7 +576,8 @@ def measure(p):
                 rows = caption_rows(ss, cap, em, others, slot)
                 if rows:
                     length = sum(envelope(s["bbox"] for s in row).width for row in rows)
-                    reach.append((length / width, loc, obj.caption_num))
+                    if main:
+                        reach.append((length / width, loc, obj.caption_num))
                     cap = envelope(s["bbox"] for row in rows for s in row)
                     if not beside(b, cap):
                         side = None
@@ -581,16 +591,19 @@ def measure(p):
                 if b.is_empty:
                     continue
                 spans = [s for s in ss if inside(s, b)]
-                items[-1] = (b | cap, kind)
+                if main:
+                    items[-1] = (b | cap, kind)
+                elif not any(abs(s["direction"][1]) > .995 for s in spans):
+                    continue
                 pix = page.get_pixmap(matrix=pm.Matrix(4, 4), clip=b, annots=False)
                 rgb = np.frombuffer(pix.samples_mv, np.uint8).reshape(pix.height, pix.width, 3)
                 # Measure the actual ink height inside the column, excluding
                 # blank parser padding above and below the figure.
                 height = ink_height(rgb, pix, cols, spans, b, em)
-                if rows and height:
+                if main and rows and height:
                     samples["cap.figure_height"].append((cap.height / height, loc))
                 sw = palette(rgb, 4, with_rgb=True)
-                if sw:
+                if main and sw:
                     samples["sw.pale_steps"].append((steps(sw), loc))
                 if any(abs(s["direction"][1]) > 0.995 for s in spans):
                     scales = {}
@@ -614,9 +627,14 @@ def measure(p):
                             )
                         )
             masks = [b for b, _ in items] + [pm.Rect(c.bbox) for c in here]
-            runs[i] = signatures(ss, cols, masks)
+            spot_masks = masks + [pm.Rect(b) for b in getattr(p, "reference_boxes", {}).get(i, [])]
+            spot_masks.extend(pm.Rect(o.bbox) for o, _ in page_ids[i] if o.zone == "appendix")
+            spot_masks.extend(pm.Rect(c.bbox) for c in app)
+            runs[i] = signatures(ss, cols, spot_masks)
+            extra.extend(links(page, ss, cols, spot_masks, em, raw))
+            if i > p.main_core_end_page:
+                continue
             visible = [s for s in ss if not any(inside(s, m) for m in masks)]
-            extra.extend(links(page, visible, cols, masks, em, raw))
             if i <= 8:
                 mix.append(mixed(items, visible, em))
             body = " ".join(

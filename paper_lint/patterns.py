@@ -9,9 +9,10 @@ from statistics import pstdev
 import numpy as np
 import pymupdf as pm
 
+from .discourse import ARC, Syntax, body, profile
 from .evidence import frequencies, section
 from .framing import normalize
-from .discourse import ARC, Syntax, body, profile
+from .layout import prefix
 
 DATA = Path(__file__).parent / "data"
 EXPR = json.loads((DATA / "expressions.json").read_text())
@@ -180,7 +181,7 @@ class Prose:
             out["common_word_gap"] = gap
         if self.sentences:
             out["comma_so_pct"] = (100 * len(self.so) / self.sentences,
-                                   " · ".join(self.so[:5]) or "No comma + so")
+                                   " · ".join(self.so) or "No comma + so")
         return out
 
 
@@ -303,7 +304,7 @@ def numeric_table(rows):
 
 
 def points(items, empty):
-    return len(items), " · ".join(items[:5]) or empty
+    return len(items), " · ".join(items) or empty
 
 
 def visuals(paper):
@@ -312,11 +313,11 @@ def visuals(paper):
     floats = defaultdict(list)
     links = defaultdict(list)
     headed, versions, packed, marked, eligible = [], [], [], [], []
-    tables = [t for t in paper.tables if t.zone == "main_core"]
-    figs = [f for f in paper.figure_regions if f.zone == "main_core"]
+    tables = [t for t in paper.tables if t.zone in ("main_core", "appendix")]
+    figs = [f for f in paper.figure_regions if f.zone in ("main_core", "appendix")]
     readable = False
     with pm.open(paper.path) as doc:
-        for i in range(min(len(doc), paper.main_core_end_page)):
+        for i in range(len(doc)):
             page = doc[i]
             annotations = page.get_links()
             for link in annotations:
@@ -331,7 +332,7 @@ def visuals(paper):
                                  if kind in {"figure", "table"} and p == 1 and c.bbox[3] < heads[0][1]]
                         out["p1.above_abs"] = points(above, "No caption above Abstract")
         for f in figs:
-            label = f"Figure {f.caption_num} p.{f.page}"
+            label = prefix(f) + f"Figure {f.caption_num} p.{f.page}"
             rect = pm.Rect(f.bbox)
             floats[f.page].append((label, rect))
             page = doc[f.page-1]
@@ -351,7 +352,7 @@ def visuals(paper):
             out["panel.native_headed_count"] = points(headed, "No matching native panel titles")
             out["version.native_local_short_decimal"] = points(versions, "No shared short label in native text")
     for table in tables:
-        label = f"Table {table.caption_num} p.{table.page}"
+        label = prefix(table) + f"Table {table.caption_num} p.{table.page}"
         floats[table.page].append((label, pm.Rect(table.bbox)))
         cells, multiple = numeric_table(table.cell_rows)
         packed.extend(f"{label} {cell}" for cell in cells)

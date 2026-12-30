@@ -25,7 +25,8 @@ from typing import Any
 
 import numpy as np
 
-from ..pdf_parser import ParsedPaper, Paragraph, find_truncated_dot_abbrs
+from ..layout import prefix, spot_blocks, spot_prose
+from ..pdf_parser import Paragraph, ParsedPaper, find_truncated_dot_abbrs
 from .word_lm import compute_echo_delta_pct, tokenize_lm_sentence
 
 # Standard ubiquitous abbreviations that do not require first-use expansion
@@ -1056,15 +1057,18 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
             tab_cell_dot_pcts.append(n_c_dot / len(t.all_text_cells) * 100.0)
             for c in t.all_text_cells:
                 tab_cell_words_all.append(len(re.findall(r"\b[A-Za-z]{2,}\b", c)))
+    for t in paper.tables:
+        if t.zone not in ("main_core", "appendix") or t.n_cells < 4:
+            continue
         for rl in getattr(t, "row_labels", []):
             for pm in re.finditer(r"\(([^()]{3,160})\)", rl):
                 pwords = re.findall(r"[A-Za-z]+", pm.group(1))
                 nw = len(pwords)
-                if nw > tab_row_paren_max_words:
+                if t.zone == "main_core" and nw > tab_row_paren_max_words:
                     tab_row_paren_max_words = nw
                 if nw >= 4:
                     table_long_row_parens.append({
-                        "table": f"Table {t.caption_num}" if t.caption_num else f"Table (p.{t.page})",
+                        "table": prefix(t) + f"Table {t.caption_num}" if t.caption_num else f"Table (p.{t.page})",
                         "page": t.page,
                         "paren_words": nw,
                         "quote": rl[:140],
@@ -1132,7 +1136,8 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
     out_of_range_cites = 0
     absent_entries = []
     _num_patterns = [(_num_br_re, False)] + ([(_num_round_re, True)] if natbib_num_style == "round" else [])
-    for p in main_paras:
+    extra_valid = 0
+    for p in spot_blocks(paper):
         psec = p.section or "0"
         ptxt = p.text or ""
         for _pat_n, _is_rnd in _num_patterns:
@@ -1165,9 +1170,13 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
                         if is_oor:
                             if not _is_rnd:
                                 out_of_range_cites += 1
-                                absent_entries.append(f"p.{p.page_start} [{k_id}]")
+                                absent_entries.append(f"{prefix(p)}p.{p.page_start} [{k_id}]")
+                        elif p.zone != "main_core" or getattr(p, "caption", False):
+                            extra_valid += 1
                         else:
                             _num_ev.append((f"N:{k_id}", psec))
+        if p.zone != "main_core" or getattr(p, "caption", False):
+            continue
         for m in _ay_item_re.finditer(ptxt):
             fw = m.group(1).strip().split()[0].lower()
             if fw in _ay_stop or len(fw) < 3:
@@ -1502,13 +1511,27 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
 
     _mattr_val = round(compute_mattr(main_words, 100), 4)
     degenerate_prose_flags: list[dict[str, Any]] = []
+    # Proofs often restate theorems verbatim. Keep the original strict
+    # main-text check independent of cross-section review suggestions.
+    prose = [p for p in paper.paragraphs if spot_prose(p)
+             and len(re.findall(r"\b[A-Za-z]+\b", p.text)) >= 15
+             and not re.search(r"[=≤≥∑∫∈→]|^(?:Lemma|Theorem|Corollary|Proposition)\s+\d", p.text)]
+    outside = {p.text for p in prose if p.zone != "main_core"}
+    repeated_text = collections.Counter(p.text for p in prose if p.text in outside)
+    copies = [p for p in prose if repeated_text[p.text] > 1]
+    if copies:
+        degenerate_prose_flags.append({
+            "rule": "IN.duplicate_prose", "severity": "WARN",
+            "message": "Review repeated prose outside the main body.",
+            "location": " · ".join(f"{prefix(p)}p.{p.page_start} {p.text[:100]}" for p in copies),
+        })
     exact_paras = collections.Counter(p.text for p in main_paras if len(p.text.split()) >= 15)
     repeated = [p for p in main_paras if exact_paras[p.text] > 1]
     if repeated:
         degenerate_prose_flags.append({
             "rule": "IN.duplicate_prose", "severity": "FAIL", "confirmed": True,
             "message": "Repeated main-body paragraph.",
-            "location": " · ".join(f"p.{p.page_start} {p.text[:100]}" for p in repeated),
+            "location": " · ".join(f"{prefix(p)}p.{p.page_start} {p.text[:100]}" for p in repeated),
         })
     elif _dup_paras >= 2 and dup_para_pct >= 8.0:
         degenerate_prose_flags.append({
@@ -1561,18 +1584,18 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
             "message": f"Unusually repetitive/smoothed prose (zlib_2k={prose_zlib_2k:.3f}, MATTR-100={_mattr_val:.3f}, func_words={func_word_alpha_pct:.1f}%).",
         })
     if paper.citation_style == "numbered" and paper.n_references >= 5:
-        tot_num_mentions = len(_num_ev) + out_of_range_cites
+        tot_num_mentions = len(_num_ev) + extra_valid + out_of_range_cites
         if (out_of_range_cites >= 5 and out_of_range_cites / max(1, tot_num_mentions) >= 0.25) or (out_of_range_cites >= 3 and tot_num_mentions > 0 and out_of_range_cites == tot_num_mentions):
             degenerate_prose_flags.append({
                 "rule": "IN.invalid_cites",
                 "severity": "FAIL",
                 "confirmed": bool(_valid_ref_nums),
-                "location": ", ".join(dict.fromkeys(absent_entries)),
+                "location": ", ".join(absent_entries),
                 "message": f"{out_of_range_cites}/{tot_num_mentions} numbered in-text citations do not exist in the parsed bibliography ({paper.n_references} unique entries).",
             })
         elif out_of_range_cites >= 2:
             degenerate_prose_flags.append({
-                "rule": "C.out_of_range",
+                "rule": "C.out_of_range", "location": ", ".join(absent_entries),
                 "severity": "WARN",
                 "message": f"{out_of_range_cites} numbered citation(s) exceed or are missing from parsed bibliography ({paper.n_references} unique entries).",
             })
@@ -1967,7 +1990,7 @@ def extract_text_metrics(paper: ParsedPaper, tex_proj: Any = None) -> dict[str, 
             "sec_func_word_min": measured_sections[np.argmin(sec_func_vals)],
         } if measured_sections else {},
         "table_dot_abbr_details": tab_dot_abbr_details,
-        "table_long_row_parens": table_long_row_parens[:12],
+        "table_long_row_parens": table_long_row_parens,
         "comma_pivot_samples": comma_pivot_samples[:12],
         "without_samples": without_samples[:10],
         "because_open_samples": because_open_samples[:10],
@@ -2072,7 +2095,7 @@ METRIC_SPECS = [
     ("table_font_ratio", "fig_table", "Table median font / body font ratio", "fidelity"),
     ("table_row_spacing_ratio", "fig_table", "Table row vertical spacing / font ratio", "fidelity"),
     ("table_col_gap_p25_ratio", "fig_table", "Table column gap P25 / font ratio", "fidelity"),
-    ("table_n_fill_colors", "fig_table", "Distinct cell fill colors per table", "fidelity"),
+    ("table_n_fill_colors", "fig_table", "Distinct heavy cell fills per table (historical band counts all tints)", "fidelity"),
     ("table_colored_text_pct", "fig_table", "Colored text share in main tables (%)", "fidelity"),
     ("table_hdr_dot_abbr_pct", "fig_table", "Table header cells w/ dot-abbr ('Fin.', %)", "fidelity"),
     ("table_cell_dot_abbr_pct", "fig_table", "Table cells w/ dot-abbr (%)", "fidelity"),

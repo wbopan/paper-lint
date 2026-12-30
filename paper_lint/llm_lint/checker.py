@@ -234,9 +234,9 @@ def _allowed(raw, batch):
     return False
 
 
-def _jobs(parsed):
-    chunks, coverage, story, scopes, paired, items = prepare(parsed)
-    table_values = {n for t in parsed.tables if t.zone == "main_core"
+def _jobs(parsed, *, supplement=False):
+    chunks, coverage, story, scopes, paired, items = prepare(parsed, supplement=supplement)
+    table_values = {n for t in parsed.tables if t.zone == "main_core" or (supplement and t.zone == "appendix")
                     for n in re.findall(r"\d+(?:\.\d+)?", t.cell_text)}
     jobs = []
     display_rules = []
@@ -429,6 +429,7 @@ def run_llm_checks(
     api_key: str | None = None,
     base_url: str | None = None,
     timeout: float = 150.0,
+    supplement: bool = False,
 ) -> dict[str, Any]:
     """Run all semantic rule batches across full chunked document text with strict quote verification."""
     key, resolved_url, cred_err = _resolve_endpoint_and_key(api_key, base_url)
@@ -446,7 +447,7 @@ def run_llm_checks(
         }
 
     use_models = models or [os.environ.get("PAPER_LINT_MODEL", "gpt-4o-mini")]
-    contexts, cov = _jobs(parsed)
+    contexts, cov = _jobs(parsed, supplement=supplement)
     jobs = [(m, b, text, i, total, _norm_ws(text))
             for m in use_models for b, text, i, total in contexts]
 

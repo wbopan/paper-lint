@@ -42,7 +42,9 @@ def _markdown_location(value: str) -> str:
         label = match[1].strip()
         return f"**{label}**" if label else ""
 
-    return re.sub(r"\*\*([^*\n]+)\*\*", strong, value)
+    # Stars in dataset names and backticks from math fonts are literal.
+    value = re.sub(r"(?<!\\)`|(?<![\\*])\*(?!\*)", r"\\\g<0>", value)
+    return re.sub(r"\*\*(.+?)\*\*", strong, value, flags=re.S)
 
 
 def render_markdown_report(result, show_all=False):

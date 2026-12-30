@@ -9,6 +9,7 @@ from statistics import median
 
 import pymupdf as pm
 
+from .layout import prefix, spot_prose
 from .writing_lint.stats import FUNC_WORDS
 
 
@@ -55,14 +56,14 @@ def measure_labels(paper):
                 )
     with pm.open(paper.path) as doc:
         for f in paper.figure_regions:
-            if f.zone != "main_core":
+            if f.zone not in ("main_core", "appendix"):
                 continue
-            loc = f"Figure {f.caption_num} p.{f.page}"
+            loc = prefix(f) + f"Figure {f.caption_num} p.{f.page}"
             spans = []
             for line in figure_lines(doc[f.page - 1], f, paper.body_size):
                 spans.extend(line)
                 text = " ".join(s["text"].strip() for s in line)
-                if len(text) <= 55 and not re.search("[=<>→]", text):
+                if f.zone == "main_core" and len(text) <= 55 and not re.search("[=<>→]", text):
                     add(text, loc, 6)
             if spans:
                 sizes = [s["size"] for s in spans for ch in s["text"] if not ch.isspace()]
@@ -72,7 +73,7 @@ def measure_labels(paper):
                 small = min(spans, key=lambda s: s["size"])
                 fonts.append(
                     {
-                        "location": loc,
+                        "location": loc, "zone": f.zone,
                         "ratio": median(sizes) / paper.body_size,
                         "minimum": small["size"],
                         "text": small["text"],
@@ -100,7 +101,7 @@ def naming_stats(labels, counts, member):
 def phrase_bursts(paper):
     hits = defaultdict(list)
     for p in paper.paragraphs:
-        if p.zone != "main_core":
+        if not spot_prose(p):
             continue
         chunks = [(p.page_start, p.text)]
         if p.page_start != p.page_end and p.line_pages:

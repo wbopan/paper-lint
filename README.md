@@ -1,4 +1,4 @@
-# paper-lint 2.0.1
+# paper-lint 2.1.0
 
 > Use these diagnostics to improve readability and presentation. Avoid edits made only to change a number, and tell the user when a warning does not fit the paper.
 
@@ -15,6 +15,14 @@ paper-lint manuscript/ --compare-prev review.json --json next.json
 ```
 
 Use `--tex` and `--bib` to select files explicitly. Use `--only writing,zlab`, `--only figure` or `--no-figlint` for narrower runs. Coverage is included in the report. Only `--llm` sends manuscript passages to a configured chat completions endpoint. Review the destination and permissions before enabling it.
+
+## Local review in 2.1
+
+Local checks cover the abstract, main text, closing sections and appendices. The report lists all detected locations. Source and printed figure warnings remain advisory in both zones. Repeated prose involving supplemental material deserves review because proofs can restate earlier results. Page limits and main-text distributions keep their original scope. Captions and table cells participate in selected checks. PDF extraction can miss raster text and misclassify section boundaries.
+
+Table color counts heavy fills with a channel below 0.80 or a channel spread above 0.15. Its historical comparison includes all tints. FG.8 also flags three or more pale accents with a spread of at least 0.05. Both checks ignore marks under 7 pt high. LA.4 reports runs of four or more consecutive hyphenated lines.
+
+Add `--llm-supplement` alongside `--llm` to send bounded closing and appendix evidence for general review. This includes up to 24,000 characters of complete paragraphs and another 24,000 characters of appendix tables. Coverage records included and omitted blocks. The story and display-specific passes retain their original scope.
 
 ## Local review in 2.0
 

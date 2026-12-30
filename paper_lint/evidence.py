@@ -5,7 +5,6 @@ import re
 from collections import Counter, defaultdict
 from dataclasses import replace
 from statistics import mean
-from itertools import islice
 
 from .writing_lint import stats
 
@@ -133,7 +132,7 @@ def point_matches(key, value, paper, evidence):
         if shared:
             yield "Shared numbers **" + ", ".join(shared) + "**"
             for lines in evidence["abs_concl_lines"].values():
-                yield from lines[:2]
+                yield from lines
         return
     style = paper.citation_style
     opts = dict(max_ref_num=paper.n_references if paper.n_references >= 5 else 120,
@@ -194,7 +193,7 @@ def locate(row, paper, evidence, sections):
         if not value:
             return "No matches"
         matches = point_matches(key, value, paper, evidence)
-        return " · ".join(islice(matches, 5 if key == "abs_concl_num_overlap" else 4)) or "No exact location recovered"
+        return " · ".join(matches) or "No exact location recovered"
     if key.startswith("unseen_"):
         pairs = [f"{x['phrase']} ({x['count']})" for x in evidence.get("top_unseen_bigrams", [])
                  if key == "unseen_bigram_per_1000w" or x["count"] >= 2]

@@ -5,7 +5,7 @@ import re
 
 import pymupdf
 
-from ..layout import collect_mentions
+from ..layout import collect_mentions, spot_prose
 from ..sections import role
 
 
@@ -101,7 +101,7 @@ def pack(blocks, budget, *, atomic=False):
         yield current
 
 
-def prepare(paper, budget=48000):
+def prepare(paper, budget=48000, *, supplement=False):
     body = [p for p in paper.paragraphs if p.zone == "main_core"]
     blocks = ["## Abstract\n" + paper.abstract_text] if paper.abstract_text else []
     story = blocks.copy()
@@ -127,9 +127,27 @@ def prepare(paper, budget=48000):
     items = displays(paper, body)
     # General checks retain display content to compare claims with reported values.
     blocks.extend(d.label + "\n" + d.content for d in items)
+    # Keep complete passages. Reserve separate space for tables so a long
+    # appendix cannot consume the entire supplemental budget with prose.
+    included = omitted = 0
+    if supplement:
+        prose = [f"## {p.zone} · {p.section} (p.{p.page_start})\n{p.text}" for p in paper.paragraphs
+                 if p.zone in ("post_conclusion", "appendix") and spot_prose(p)]
+        tables = [f"## Appendix Table {t.caption_num} (p.{t.page})\n{t.cell_text}"
+                  for t in paper.tables if t.zone == "appendix" and t.cell_text]
+        for group in (tables, prose):
+            left = budget // 2
+            for block in group:
+                if len(block)+2 > left:
+                    omitted += 1
+                    continue
+                blocks.append(block)
+                included += 1
+                left -= len(block)+2
     chunks = list(pack(blocks, budget)) or [""]
     paired = list(pack((d.render() for d in items), budget, atomic=True))
     coverage = dict(
+        supplementary_blocks=included, supplementary_omitted=omitted,
         chunks=len(chunks), max_chunk_chars=max(map(len, chunks)),
         chars_total=sum(map(len, blocks)), chars_covered=sum(map(len, blocks)),
         prepared_coverage_pct=100.0 if blocks else 0.0, coverage_pct=100.0 if blocks else 0.0,

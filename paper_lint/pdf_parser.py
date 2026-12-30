@@ -209,6 +209,7 @@ class TableItem:
     col_gap_p25_ratio: float = 0.0
     n_fill_colors: int = 0
     has_shading: bool = False
+    accent_count: int = 0
     colored_text_pct: float = 0.0
     header_text: str = ""
     cell_text: str = ""
@@ -261,6 +262,7 @@ class ParsedPaper:
     ref_numbers: set[int] = dataclasses.field(default_factory=set)
     dropped_small_prose_words: int = 0
     text_frame: tuple[float, float] | None = None
+    reference_boxes: dict = dataclasses.field(default_factory=dict)
     footnotes: list[NoteLines] = dataclasses.field(default_factory=list)
 
 
@@ -1283,14 +1285,19 @@ def _analyze_table_region(
 
     # Table shading / fill colors
     fill_colors = set()
+    accents = set()
     has_shading = False
     for d in (drawings or []):
         dr = pymupdf.Rect(d["rect"])
-        if dr.height > 4.0 and dr.width > 12.0 and (dr & rect).get_area() > 0.5 * max(1e-3, dr.get_area()):
+        if dr.height >= 7.0 and dr.width > 12.0 and (dr & rect).get_area() > 0.5 * max(1e-3, dr.get_area()):
             fc = d.get("fill")
             if fc is not None and d["type"] in ("f", "fs") and min(fc) < 0.98:
                 has_shading = True
-                fill_colors.add(tuple(round(x * 8) / 8 for x in fc))
+                chroma = max(fc) - min(fc)
+                if min(fc) < 0.80 or chroma > 0.150001:
+                    fill_colors.add(tuple(round(x * 8) / 8 for x in fc))
+                elif chroma >= 0.05:
+                    accents.add(tuple(round(x * 255) for x in fc))
 
     colored_text_pct = round(col_ch / max(1, tot_ch) * 100.0, 2)
     # Identify true header rows (top 1-2 rows before the first mostly-numeric data row)
@@ -1344,7 +1351,7 @@ def _analyze_table_region(
         med_font_size=med_fs,
         row_spacing_ratio=row_sp_ratio,
         col_gap_p25_ratio=col_gap_ratio,
-        n_fill_colors=len(fill_colors),
+        n_fill_colors=len(fill_colors), accent_count=len(accents),
         has_shading=has_shading,
         colored_text_pct=colored_text_pct,
         header_text=header_text,
@@ -1640,9 +1647,16 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
     display_eq_count = 0
     last_eq_pg_col_y: tuple[int, int, float] | None = None
 
+    from .layout import BIBLIOGRAPHY
     note_candidates = []
+    reference_boxes = collections.defaultdict(list)
+    line_zones = {}
     for ln in all_lines:
         t = ln.text.strip()
+        if zone == "references" or BIBLIOGRAPHY.fullmatch(current_section.strip()):
+            reference_boxes[ln.page].append((ln.x0, ln.y0, ln.x1, ln.y1))
+        else:
+            line_zones[id(ln)] = zone
         # Abstract start
         if zone == "preamble" and ABSTRACT_HEAD_RE.match(t) and ln.page <= 2:
             zone = "abstract"
@@ -1812,7 +1826,8 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
         elif zone == "references":
             ref_lines.append(ln)
         elif zone in ("abstract", "main_core", "post_conclusion", "appendix"):
-            note_candidates.append((zone, ln))
+            if not BIBLIOGRAPHY.fullmatch(current_section.strip()):
+                note_candidates.append((zone, ln))
             if not is_display_math_or_noise(ln, body_sz, H):
                 zone_lines[zone].append((current_section, ln))
             elif zone == "main_core":
@@ -1833,32 +1848,15 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
                         display_eq_count += 1
                     last_eq_pg_col_y = (ln.page, ln.col, ln.y1)
 
-    # Update caption and table zones based on ref_start_page / app_start_page
-    for cap in all_captions:
-        if app_start_page and cap.page >= app_start_page:
-            cap.zone = "appendix"
-        elif ref_start_page and cap.page > ref_start_page:
-            cap.zone = "appendix"
+    for obj in (*all_captions, *all_tables, *all_fig_regions):
+        if app_start_page and obj.page >= app_start_page:
+            obj.zone = "appendix"
+        elif ref_start_page and obj.page > ref_start_page:
+            obj.zone = "references"
         else:
-            cap.zone = "main_core"
-        if cap.lines:
-            cap.lines.zone = cap.zone
-            if ref_start_page and ref_start_page < cap.page < (app_start_page or n_pages + 1):
-                cap.lines.zone = "references"
-    for tab in all_tables:
-        if app_start_page and tab.page >= app_start_page:
-            tab.zone = "appendix"
-        elif ref_start_page and tab.page > ref_start_page:
-            tab.zone = "appendix"
-        else:
-            tab.zone = "main_core"
-    for fr in all_fig_regions:
-        if app_start_page and fr.page >= app_start_page:
-            fr.zone = "appendix"
-        elif ref_start_page and fr.page > ref_start_page:
-            fr.zone = "appendix"
-        else:
-            fr.zone = "main_core"
+            obj.zone = "main_core"
+        if isinstance(obj, CaptionItem) and obj.lines:
+            obj.lines.zone = obj.zone
 
     footnotes = []
     for zone, marker, lines in _footnotes(note_candidates, body_sz, H):
@@ -1956,74 +1954,105 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
     overfull_lines: list[dict[str, Any]] = []
     hyphen_ladders: list[dict[str, Any]] = []
 
-    # Check orphan headings on main_core pages (all non-ref lines up to main_core_end_page)
+    # Include headings in all manuscript zones except references.
     ref_line_ids = {id(ln) for ln in ref_lines}
     pg_all_main: dict[int, list[CleanLine]] = collections.defaultdict(list)
     for ln in all_lines:
-        if ln.page <= main_core_end_page and id(ln) not in ref_line_ids:
+        if id(ln) in line_zones and id(ln) not in ref_line_ids:
             pg_all_main[ln.page].append(ln)
+    # Proceedings often switch to one column for proofs. Look for body
+    # lines spanning the gutter across the supplement. A page with paired
+    # left/right prose still uses the two-column margins.
+    wide_pages = set()
+    if is_two_col and app_start_page:
+        app_pages = {pg: lines for pg, lines in pg_all_main.items() if pg >= app_start_page}
+        paired = set()
+        spanning = set()
+        for pg, lines in app_pages.items():
+            body_lines = [ln for ln in lines if abs(ln.dom_size - body_sz) < 1
+                          and len(re.findall(r"[A-Za-z]{2,}", ln.text)) >= 4]
+            if any(ln.x1 - ln.x0 > .55 * W for ln in body_lines):
+                spanning.add(pg)
+            # Isolated aligned fragments in equations do not establish
+            # two columns. Require a run of prose on either side of the gutter.
+            left = [ln.y0 for ln in body_lines if ln.x1 < W / 2]
+            right = [ln.y0 for ln in body_lines if W / 2 < ln.x0 < W / 2 + 3 * body_sz]
+            if sum(any(abs(y - z) < body_sz / 2 for z in right) for y in left) >= 3:
+                paired.add(pg)
+        wide_pages = spanning - paired
+        if len(wide_pages) > len(app_pages) / 2:
+            wide_pages.update(app_pages.keys() - paired)
+
     for pg_no, lns in sorted(pg_all_main.items()):
         by_col: dict[int, list[CleanLine]] = collections.defaultdict(list)
         for ln in lns:
-            if ln.col >= 0:
+            if pg_no in wide_pages:
+                by_col[0].append(ln)
+            elif ln.col >= 0:
                 by_col[ln.col].append(ln)
         for c, clns in by_col.items():
+            clns.sort(key=lambda ln: ln.y0)
             for i, ln in enumerate(clns):
-                if is_section_heading_line(ln, body_sz) and not REF_HEAD_RE.match(ln.text.strip()):
+                if (is_section_heading_line(ln, body_sz) and not BIBLIOGRAPHY.fullmatch(ln.text.strip())
+                        and re.search(r"[A-Za-z]{3}", ln.text)):
                     after_body = [x for x in clns[i + 1:] if not is_section_heading_line(x, body_sz)]
                     if len(after_body) <= 1 and ln.y0 > 0.72 * H:
-                        orphan_headings.append({"page": pg_no, "col": c, "heading": ln.text})
+                        orphan_headings.append({"page": pg_no, "col": c, "heading": ln.text, "zone": line_zones[id(ln)]})
 
-    # Check overfull hboxes & hyphen ladders strictly on main_core body prose lines
-    pg_mc_map: dict[int, list[CleanLine]] = collections.defaultdict(list)
-    for ln in main_core_lines:
-        pg_mc_map[ln.page].append(ln)
-    for pg_no, lns in sorted(pg_mc_map.items()):
-        by_col: dict[int, list[CleanLine]] = collections.defaultdict(list)
-        for ln in lns:
-            if ln.col >= 0:
-                by_col[ln.col].append(ln)
-        for c, clns in by_col.items():
-            run_hyph: list[CleanLine] = []
-            for ln in clns:
-                # Overfull hbox (>4.5pt past 92nd-pct column right edge)
-                if c in col_x1_lim and ln.total_chars >= 15:
-                    over = ln.x1 - col_x1_lim[c]
-                    if over > 4.5:
-                        overfull_lines.append({
-                            "page": pg_no, "col": c, "over_pt": round(over, 1),
-                            "quote": ln.text[-60:],
-                        })
-                # Hyphen ladder (>=3 consecutive prose lines ending in '-')
-                if ln.text.endswith("-") and not ln.text.endswith("--") and len(ln.text) >= 15:
-                    run_hyph.append(ln)
-                else:
-                    if len(run_hyph) >= 3:
-                        hyphen_ladders.append({
-                            "page": pg_no, "col": c, "count": len(run_hyph),
-                            "quote": " | ".join(x.text[-18:] for x in run_hyph[:4]),
-                        })
-                    run_hyph = []
-            if len(run_hyph) >= 3:
-                hyphen_ladders.append({
-                    "page": pg_no, "col": c, "count": len(run_hyph),
-                    "quote": " | ".join(x.text[-18:] for x in run_hyph[:4]),
-                })
+    # Estimate margins from body prose only. A full-width float may cross
+    # the gutter, so compare its right edge against the outer column.
+    def overflow(page, col, right, text, zone, kind):
+        if page in wide_pages:
+            col = 1  # rightmost edge of the full text block
+        if col in col_x1_lim and right > col_x1_lim[col] + 4.5:
+            overfull_lines.append(dict(page=page, col=col, over_pt=round(right-col_x1_lim[col], 1),
+                                       quote=text[-60:], zone=zone, kind=kind))
+
+    for obj in (*all_tables, *all_captions):
+        if obj.zone == "references":
+            continue
+        left, _, right, _ = obj.bbox
+        centered = left < W / 2 < right and abs(left + right - W) < 2 * body_sz
+        col = int(is_two_col and (centered or left >= W/2 or right-left > W*0.52 or right > W*0.60))
+        text = obj.text if isinstance(obj, CaptionItem) else f"Table {obj.caption_num}"
+        overflow(obj.page, col, right, text, obj.zone, "caption" if isinstance(obj, CaptionItem) else "table")
+
+    by_column = collections.defaultdict(list)
+    for z, lines in zone_lines.items():
+        for section, ln in lines:
+            if ln.page in wide_pages:
+                ln = dataclasses.replace(ln, col=0)
+            if ln.col >= 0 and not BIBLIOGRAPHY.fullmatch(section.strip()):
+                by_column[z, ln.page, ln.col].append(ln)
+                if ln.total_chars >= 15:
+                    overflow(ln.page, ln.col, ln.x1, ln.text, z, "paragraph")
+    for (z, page, col), lines in by_column.items():
+        run = []
+        lines.sort(key=lambda ln: ln.y0)
+        for ln in [*lines, None]:
+            hyphen = ln and len(ln.text) >= 15 and re.search(r"[A-Za-z]-$", ln.text)
+            if run and (not hyphen or ln.y0 - run[-1].y0 > 1.8 * body_sz):
+                if len(run) >= 3:
+                    hyphen_ladders.append(dict(page=page, col=col, count=len(run), zone=z,
+                                               quote=" | ".join(x.text[-18:] for x in run)))
+                run = []
+            if hyphen:
+                run.append(ln)
 
     # Mid-page floats: main-body figure/table caption with body prose BOTH above AND below in same col
     mid_page_floats: list[dict[str, Any]] = []
     for cap in all_captions:
-        if cap.zone != "main_core" or cap.page > main_core_end_page:
+        if cap.zone not in ("main_core", "appendix"):
             continue
         cx0, cy0, cx1, cy1 = cap.bbox
         full_w = (cx1 - cx0) > 0.52 * W or not is_two_col
         cap_col = -1 if full_w else (0 if cx1 < W / 2.0 + 20 else 1)
-        pg_mc = [ln for ln in main_core_lines if ln.page == cap.page and (cap_col == -1 or ln.col == cap_col)]
+        pg_mc = [ln for section, ln in zone_lines[cap.zone] if not BIBLIOGRAPHY.fullmatch(section.strip()) and ln.page == cap.page and (cap_col == -1 or ln.col == cap_col)]
         above_prose = [ln for ln in pg_mc if ln.y1 < cy0 - 35 and ln.total_chars >= 20]
         below_prose = [ln for ln in pg_mc if ln.y0 > cy1 + 8 and ln.total_chars >= 20]
         if len(above_prose) >= 3 and len(below_prose) >= 3:
             mid_page_floats.append({
-                "page": cap.page, "kind": cap.kind, "num": cap.num,
+                "page": cap.page, "zone": cap.zone, "kind": cap.kind, "num": cap.num,
                 "quote": f"{cap.kind.title()} {cap.num}",
             })
 
@@ -2038,7 +2067,7 @@ def parse_paper_pdf(pdf_path: str | Path, max_pages: int | None = None, tex_proj
 
     return ParsedPaper(
         text_frame=frame,
-        footnotes=footnotes,
+        footnotes=footnotes, reference_boxes=dict(reference_boxes),
         path=str(pdf_path),
         n_pages=n_pages_total,
         page_width=W,
@@ -2254,7 +2283,7 @@ def _group_lines_into_paragraphs(
         # Widow paragraph: last line alone on a new page or new column
         is_widow_para = (
             len(lns) >= 3
-            and (lns[-1].page != lns[-2].page or lns[-1].col != lns[-2].col)
+            and (lns[-1].page != lns[-2].page or (lns[-2].col, lns[-1].col) == (0, 1))
         )
         # Hyphen-broken 1-word paragraph tail (e.g., "implementa- / tions.")
         broken_tail_q = ""

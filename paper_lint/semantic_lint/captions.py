@@ -2,6 +2,8 @@
 
 import re
 
+from ..layout import prefix
+
 
 def stacks(doc):
     groups = list(re.finditer(r"\b[A-Za-z]+(?:[-‐‑][A-Za-z]+)*\b", doc.text))
@@ -36,9 +38,9 @@ def stacks(doc):
 
 
 def caption_hits(paper, nlp):
-    caps = [c for c in paper.captions if c.zone == "main_core" and c.kind in {"figure", "table"}]
+    caps = [c for c in paper.captions if c.zone in ("main_core", "appendix") and c.kind in {"figure", "table"}]
     return [
-        f"{cap.kind.title()} {cap.num} p.{cap.page} “{phrase}”"
+        prefix(cap) + f"{cap.kind.title()} {cap.num} p.{cap.page} “{phrase}”"
         for cap, doc in zip(caps, nlp.pipe([c.semantic_text or c.text for c in caps]))
         for phrase in stacks(doc)
     ]

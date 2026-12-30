@@ -8,6 +8,8 @@ from statistics import median
 import numpy as np
 import pymupdf as pm
 
+from .layout import prefix
+
 FAMILIES = {
     "percentage": r"%|\bpercent(?:age)?s?\b",
     "time": r"\b(?:wall(?:[- ]?clock)?|latency|runtime|run time|time|hours?|hrs?|minutes?|mins?|seconds?|secs?|ms|milliseconds?|days?)\b|(?-i:(?:\b\d+(?:\.\d+)?\s*|\()(?:s|h|ms)\b|\b\d+\s*m\s*(?=cap|\(%))|\bwall\s*\(m\)",
@@ -164,9 +166,9 @@ def visuals(paper):
                 if not region.caption_num or region.zone not in {"main_core", "appendix"}:
                     continue
                 page = doc[region.page - 1]
-                loc = f"{kind} {region.caption_num} p.{region.page}"
+                loc = prefix(region) + f"{kind} {region.caption_num} p.{region.page}"
                 if kind == "Table":
-                    if region.zone == "main_core" and (hit := themes(table_rows(page, region))):
+                    if (hit := themes(table_rows(page, region))):
                         focus.append(f"{loc} · {hit}")
                     caption = captions.get((region.page, region.caption_num), "")
                     differences.extend(f"{loc} {d}" for d in label_differences(region.header_cells, caption))

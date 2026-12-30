@@ -7,6 +7,7 @@ from functools import lru_cache
 from statistics import mean
 from typing import NamedTuple
 
+from .layout import prefix, spot_prose
 from .writing_lint.stats import split_sentences
 
 
@@ -27,7 +28,7 @@ def _sentences(p):
     for s in split_sentences(p.text):
         found = [page for page, lines in by_page.items() if s in " ".join(lines)]
         place = f"p.{found[0]}" if len(found) == 1 else pages
-        yield Passage(f"{place} {p.section}".strip(), s)
+        yield Passage(f"{prefix(p)}{place} {p.section}".strip(), s)
 
 
 _NAME = re.compile(r"(?<![\w-])[A-Z][a-zA-Z0-9]+(?:-[a-zA-Z0-9]+|\.\d+)*(?![\w-])")
@@ -249,7 +250,7 @@ def _percentages(main, appendix):
 def _demonstratives(parsed):
     """A percentage switches to a new row after a quantified comparison."""
     for p in parsed.paragraphs:
-        if p.zone != "main_core" or "% of these " not in p.text:
+        if not spot_prose(p) or "% of these " not in p.text:
             continue
         rows = list(_sentences(p))
         for i, row in enumerate(rows):
@@ -285,6 +286,7 @@ def referent_checks(parsed):
 
     main = [s for p in parsed.paragraphs if p.zone == "main_core" for s in _sentences(p)]
     appendix = [s for p in parsed.paragraphs if p.zone == "appendix" for s in _sentences(p)]
+    targets = [s for p in parsed.paragraphs if spot_prose(p) for s in _sentences(p)]
     drift = [f"{x} / {y} · {a.quote()} / {b.quote()}" for x, y, a, b in (
         *_name_pairs(main, appendix), *_phrase_pairs(main, appendix), *_table_pairs(parsed.tables)
     )]
@@ -294,11 +296,11 @@ def referent_checks(parsed):
          "Different names may suggest different variants.",
          "Compare names sharing a parallel context or a compound table label.",
          "Reuse one name only if the definitions and settings agree."),
-        ("REF.relative", "Relative clause attachment", list(_relatives(main)),
+        ("REF.relative", "Relative clause attachment", list(_relatives(targets)),
          "Two nouns fit the relative clause.",
          "Check competing nouns with matching grammatical number.",
          "Move the clause next to its intended subject if needed."),
-        ("REF.denominator", "Percentage references", [*_percentages(main, appendix), *_demonstratives(parsed)],
+        ("REF.denominator", "Percentage references", [*_percentages(targets, []), *_demonstratives(parsed)],
          "The same percentage can refer to different populations.",
          "Compare an implicit population with a second named candidate.",
          "Check the count before choosing a more precise noun."),

@@ -4,6 +4,7 @@ import re
 import unicodedata
 from collections import Counter
 
+from .layout import prefix, spot_blocks
 from .writing_lint.stats import split_sentences
 
 CORE = {
@@ -33,16 +34,14 @@ CROSS_VALIDATION = re.compile(
 def spelled_folds(paper):
     """Locate each spelled multiplier in prose, excluding validation folds."""
     positions = Counter()
-    for p in paper.paragraphs:
-        if p.zone not in ("abstract", "main_core"):
-            continue
+    for p in spot_blocks(paper):
         section = "Abstract" if p.zone == "abstract" else p.section
         positions[section, p.page_start] += 1
         text = normalize(p.text)
         for match in FOLD.finditer(text):
             if CROSS_VALIDATION.match(text, match.end()):
                 continue
-            yield f"p.{p.page_start} {section} ¶{positions[section, p.page_start]} **{match[0]}**"
+            yield prefix(p) + f"p.{p.page_start} {section} ¶{positions[section, p.page_start]} **{match[0]}**"
 
 
 def table_performance(paper):
@@ -58,11 +57,9 @@ def framing(paper):
     caps = [c for c in paper.captions if c.zone == "main_core"]
     cap_text = [normalize(c.text) for c in caps]
     tokens, rare = set(), []
-    for p in paper.paragraphs:
-        if p.zone != "main_core":
-            continue
+    for p in spot_blocks(paper):
         text = normalize(p.text)
-        if (
+        if not getattr(p, "caption", False) and (
             text in titles
             or re.match(r"^(Figure|Table) \d+:", text)
             or any(len(text) >= 12 and text in c for c in cap_text)
@@ -71,12 +68,13 @@ def framing(paper):
         if p.section and text.startswith(p.section + " "):
             text = text[len(p.section) :].strip()
         words = set(re.findall(r"\b[a-z]+\b", text.lower()))
-        tokens.update(words)
+        if p.zone == "main_core" and not getattr(p, "caption", False):
+            tokens.update(words)
         for word, freq in RARE.items():
             if word in words:
                 rare.extend(
-                    f"p.{p.page_start} **{word}** ({freq}/102) “{s}”" if len(s) <= 85
-                    else f"p.{p.page_start} {p.section} **{word}** ({freq}/102)"
+                    f"{prefix(p)}p.{p.page_start} **{word}** ({freq}/102) “{s}”" if len(s) <= 85
+                    else f"{prefix(p)}p.{p.page_start} {p.section} **{word}** ({freq}/102)"
                     for s in split_sentences(text)
                     if re.search(rf"\b{word}\b", s, re.IGNORECASE)
                 )

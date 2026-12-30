@@ -1356,7 +1356,7 @@ def test_v12_parser_and_cli():
         subprocess.check_output(
             cmd + ["--version"], cwd=ROOT, text=True, timeout=30
         ).strip()
-        == "paper-lint 2.0.1"
+        == "paper-lint 2.1.0"
     )
     with tempfile.TemporaryDirectory() as td:
         path = Path(td) / "sample.pdf"
@@ -1519,17 +1519,16 @@ def test_v12_diagnostic_scope():
             assert "n_outside" not in figure and "main_fail" not in data["figlint"]["counts"]
             assert not any(x["id"] == "FG.style" for x in data["checks"])
             flag = next(x for x in rows if x["rule"] == "FG.raster_wrapped")
-            tier = "INFO" if appendix else "FAIL"
-            assert flag["severity"] == tier
+            assert flag["severity"] == "FAIL"
             assert all(x["zone"] == ("appendix" if appendix else "main")
                        and not x["blocks_gate"] for x in rows)
             line = next(s for s in md.splitlines() if s.startswith("- ") and "FG.raster_wrapped" in s)
-            assert ("**Good**" if appendix else "**Can Be Improved**") in line
+            assert "**Can Be Improved**" in line
             raster = next(x for x in data["checks"] if x["id"] == "FG.raster_wrapped")
             assert raster["priority"] == "Mid" and not raster["blocks_gate"]
             assert ("Appendix" in next(x["where"] for x in data["checks"] if x["id"] == "FG.raster_wrapped")) == appendix
             if appendix:
-                assert flag["raw_severity"] == "FAIL" and all(x["severity"] == "INFO" for x in rows)
+                assert flag["raw_severity"] == "FAIL" and all(x["severity"] == x.get("raw_severity", x["severity"]) for x in rows)
                 assert all("FAIL" not in s for s in md.splitlines() if "FG.raster_wrapped" in s)
 
 
@@ -1572,7 +1571,7 @@ def test_review_scope():
                 rows = [x for x in run_zlab_checks(paper, tex_path=tex)["findings"] if x["rule"] in {"FG.1","FG.3"}]
                 assert [x["rule"] for x in rows] == ["FG.1", "FG.1", "FG.3"]
                 assert all(x["zone"] == ("appendix" if appendix else "main") and
-                           x["severity"] == ("INFO" if appendix else "FAIL") and
+                           x["severity"] == "FAIL" and
                            not x["blocks_gate"] and "main.tex:" in x["source_loc"] for x in rows)
         paper.n_references = 0
         assert any(x["rule"] == "C.3" and x["severity"] == "WARN" for x in run_zlab_checks(paper)["findings"])
@@ -1689,7 +1688,8 @@ def assert_evidence(rows, data, markdown):
         assert "“" not in evidence(key, "document")
     for key in ("contrastive_frame_per_1000w", "modifier_stack_per_1000w", "L.9"):
         where = evidence(key, "point")
-        assert 3 <= where.count("p.") <= 5 and where.count("**") == 2 * where.count("p."), where
+        expected = sum(f["rule"] == key for f in data["raw_findings"]) if key == "L.9" else 6
+        assert expected >= 6 and where.count("p.") == expected and where.count("**") == 2 * expected, where
     assert "**Action-level probability calibration plot**" in evidence("semantic_caption_noun_stack", "point")
     assert "**due to the fact that**" in evidence("L.1", "point")
 
@@ -1757,23 +1757,30 @@ def test_v13_corpus_and_checks():
             from paper_lint.extensions import TEXT, VISUAL
             extra = TEXT.keys() | VISUAL.keys()
             assert len(extra) == 13
-            assert rows.keys() & extra == extra - {"TB.narrow_fill", "route.third", "review.collision"}
+            assert rows.keys() & extra == extra - {"review.collision"}
+            assert "Appendix" in rows["TB.narrow_fill"]["where"]
+            assert "0/2 wraps" in rows["route.third"]["where"]
             assert all(not rows[k]["blocks_gate"] for k in rows.keys() & extra)
             assert rows["body_nn100"]["evidence_scope"] == "document"
             assert rows["distinct_hyp2"]["evidence_scope"] == "point"
             assert rows["FG.covered"]["status"] == IMPROVE
             assert "Fig. 6, p.8" in rows["FG.covered"]["where"]
             assert "prefix with full-to-graph marker" in rows["FG.covered"]["where"]
-            assert len(rows.keys() - extra - added - patterns - RULES.keys()) == 60 and data["summary"]["high"] > 0
+            expanded = {"FG.4", "FG.6", "FG.8", "LA.4", "F.4"}
+            assert expanded <= rows.keys()
+            assert len(rows.keys() - extra - added - patterns - RULES.keys() - expanded) == 60 and data["summary"]["high"] > 0
             assert all(rows[k]["priority"] == "Mid" and not rows[k]["blocks_gate"] for k in added)
             assert_evidence(rows, data, md.read_text())
             layout = rows["TB.layout_density"]
             assert layout["status"] == IMPROVE and "first p.3 (Δ+4)" in layout["where"]
-            table, = data["raw_metrics"]["table_layout"]
+            table, *appendix_tables = data["raw_metrics"]["table_layout"]
+            assert table["zone"] == "main_core"
+            assert [(t["number"], t["first_page"], t["zone"]) for t in appendix_tables] == [
+                ("2", 13, "appendix"), ("3", 13, "appendix"), ("4", 16, "appendix")]
             assert table["page"] == 7 and table["numbers"] == 12 and "Table 1" in table["quote"]
             assert table["columns"] == "single" and 0 < table["ink_pct"] < 100
             assert table["reference"]["ink_pct"]["n"] == sum(map(len, stats["table_layout"].values())) - 1
-            assert layout["where"] in md.read_text()
+            assert layout["where"].replace("\n", "  \n  ") in md.read_text()
             assert "utter- / ance." in rows["LA.1b"]["where"]
             assert "Ta- / ble 2." in rows["LA.1b"]["where"]
             assert "16 marked notes" in rows["SEC.footnotes"]["value_and_range"]
@@ -1783,7 +1790,8 @@ def test_v13_corpus_and_checks():
             assert rows["LEX.abstract_framing"]["status"] == IMPROVE
             assert "TERM.label_consistency" not in rows
             assert data["semantic"]["status"] == "OK" and not data["semantic"]["missing"]
-            assert data["semantic"]["caption_hits"] == ["Figure 8 p.9 “Action-level probability calibration plot”"]
+            assert data["semantic"]["caption_hits"] == ["Figure 8 p.9 “Action-level probability calibration plot”",
+                    "Appendix · Figure 11 p.15 “Utterance word voice duration distribution”"]
             assert {c["id"]: c["priority"] for c in data["checks"]
                     if c["id"].startswith(("spacy_", "semantic_"))} == {
                 "spacy_inanim_trans_pct": "High", "spacy_verb_mattr50": "Mid",
@@ -1879,7 +1887,8 @@ def semantic_regressions():
     acl = ROOT / "data/corpus_pdfs/acl_2022_acl_long_110.pdf"
     if acl.exists():
         paper = parse_paper_pdf(acl)
-        assert caption_hits(paper, nlp) == ["Figure 8 p.9 “Action-level probability calibration plot”"]
+        assert caption_hits(paper, nlp) == ["Figure 8 p.9 “Action-level probability calibration plot”",
+                    "Appendix · Figure 11 p.15 “Utterance word voice duration distribution”"]
         split = [c for c in paper.captions if "P REFIX T O G RAPH" in c.text]
         assert len(split) >= 3 and all("PREFIXTOGRAPH" in c.semantic_text for c in split)
     text = ["The model predicts the next token from its context.",

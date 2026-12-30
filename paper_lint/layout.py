@@ -225,7 +225,10 @@ def layout_findings(paper, words, refs, active, project=None):
         return findings
     body = [p for p in paper.paragraphs if p.zone == "main_core"]
     values, _, floats, leaves = measure_layout(paper, words)
-    for p in body:
+    targets = [p for p in paper.paragraphs if prose_ending(p)]
+    values["dangling_cite"] = sum(tails(p)[0] for p in targets)
+    values["page_widow"] = sum(tails(p)[1] == 1 for p in targets)
+    for p in targets:
         cite, n = tails(p)
         keys = (["dangling_cite"] if cite else []) + (["page_widow"] if n == 1 else [])
         if not keys:
@@ -244,7 +247,7 @@ def layout_findings(paper, words, refs, active, project=None):
                 for k in keys
             ),
             "Readers must reconnect a detached ending to the claim on the previous line or page.",
-            f"p.{p.page_end} {p.section} {sl or ''} “{p.last_line_text}”",
+            f"{prefix(p)}p.{p.page_end} {p.section} {sl or ''} “{p.last_line_text}”",
             rules=["LY." + k for k in keys],
             search=p.last_line_text,
             source_loc=sl,
@@ -336,3 +339,34 @@ def collect_mentions(mentions, page, raw):
                     mentions.setdefault((kind, str(n)), (page, quote))
             mentions.setdefault((kind, part[2]), (page, quote))
             previous = last
+
+
+def spot_prose(p):
+    return p.zone in ZONES and not BIBLIOGRAPHY.fullmatch(getattr(p, "section", "").strip())
+
+
+def prose_ending(p):
+    if not spot_prose(p) or getattr(p, "non_prose_tail", False):
+        return False
+    lines = getattr(p, "line_texts", [])
+    previous = lines[-2] if len(lines) >= 2 else ""
+    if CONTACT_END.search(previous.rstrip()) or CONTACT_END.search(p.last_line_text.rstrip()):
+        return False
+    # A display or proof fragment in a supplement often looks like a
+    # continuation line. Check adjacent prose before counting a spill.
+    return p.zone == "main_core" or tails(p)[0] or _prose(previous, p.last_line_text)
+
+
+def spot_blocks(paper):
+    """Page-addressable prose and captions for local checks only."""
+    from types import SimpleNamespace
+    yield from (p for p in paper.paragraphs if spot_prose(p))
+    for c in getattr(paper, "captions", ()):
+        if c.zone in ZONES and getattr(getattr(c, "lines", None), "zone", c.zone) in ZONES:
+            yield SimpleNamespace(zone=c.zone, page_start=c.page, page_end=c.page,
+                                  section=f"{c.kind.title()} {getattr(c, 'num', '')} caption",
+                                  text=getattr(c, "semantic_text", "") or c.text, caption=True)
+
+
+def prefix(obj):
+    return "Appendix · " if obj.zone == "appendix" else ""
