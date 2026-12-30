@@ -186,6 +186,7 @@ class CaptionItem:
     bbox: tuple[float, float, float, float]
     semantic_text: str = ""
     lines: NoteLines | None = None
+    spans_columns: bool = False  # Physical figure extent for the page budget only.
 
 
 @dataclasses.dataclass
@@ -1113,7 +1114,7 @@ def find_table_and_figure_regions(
                 and b["text"].endswith((".", "!", "?"))
                 and any(c.isalpha() for c in b["text"]))
 
-    if check_bib or (fig_caps and any(sentence_block(b) for b in blocks_info)):
+    if check_bib or (fig_caps and (is_two_col or any(sentence_block(b) for b in blocks_info))):
         # A float can immediately follow the last entry without a new
         # section heading. Its enclosed labels are not bibliography entries.
         # TeX can paint each side of a frame as a separate rule. Join
@@ -1170,6 +1171,10 @@ def find_table_and_figure_regions(
             and 0 <= cy0 - r.y1 <= 3 * body_sz and r.x0 < cx1 and r.x1 > cx0
         ), key=lambda r: (r.y0, -r.width), default=None)
         if frame is not None:
+            # A short caption below a spanning figure can be narrower than
+            # one column. Use the adjacent frame or image for page usage,
+            # keeping the text mask used for calibrated figure metrics.
+            fc.spans_columns = is_two_col and frame.x0 < mid - 20 and frame.x1 > mid + 20
             labels = [b["rect"] for b in blocks_info
                       if frame.y0 < b["rect"].y1 <= cy0 - 2
                       and b["rect"].x1 >= fx0 + 10 and b["rect"].x0 <= fx1 - 10]
@@ -1679,8 +1684,9 @@ def _last_page_usage(
         if obj.page != end_page:
             continue
         x0, _, x1, y1 = obj.bbox
+        spanning = x1 - x0 > 0.52 * width or (isinstance(obj, CaptionItem) and obj.spans_columns)
         for i in range(len(bottoms)):
-            if not two_col or x1 - x0 > 0.52 * width or i == int(x1 > width / 2 + 20):
+            if not two_col or spanning or i == int(x1 > width / 2 + 20):
                 bottoms[i] = max(bottoms[i], y1)
     fills = tuple(max(0.0, min(1.0, (y - top + pitch) / height)) if y else 0.0 for y in bottoms)
     gap = max(0.0, bottom - (bottoms[-1] or bottoms[0])) / pitch

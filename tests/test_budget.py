@@ -212,3 +212,43 @@ def test_full_page_table_before_acknowledgments():
     from paper_lint.visual_checks.measure import measure
     _, where, _ = measure(paper)
     assert "Table 1 p.6" in where["tab.rule_heavy"] and "Table 2 p.9" not in where["tab.rule_heavy"]
+
+
+@pytest.mark.parametrize("graphic", ["frame", "edges", "image"])
+@pytest.mark.parametrize("x0,x1,bottom,columns", [
+    (60, 540, 704, (True, True)),
+    (60, 540, 460, (True, True)),
+    (60, 280, 704, (True, False)),
+    (320, 540, 704, (False, True)),
+])
+def test_short_figure_caption_column_usage(tmp_path, graphic, x0, x1, bottom, columns):
+    path = tmp_path / "columns.pdf"
+    budget_pdf(path)
+    with pm.open(path) as doc:
+        page = doc.new_page(pno=4, width=600, height=800)
+        rect = pm.Rect(x0, 92, x1, bottom - 25)
+        if graphic == "edges":
+            for a, b in ((rect.tl, rect.tr), (rect.tr, rect.br),
+                         (rect.br, rect.bl), (rect.bl, rect.tl)):
+                page.draw_line(a, b, width=.4)
+        elif graphic == "image":
+            pix = pm.Pixmap(pm.csRGB, pm.IRect(0, 0, 40, 50), False)
+            pix.clear_with(120)
+            page.insert_image(rect, pixmap=pix, keep_proportion=False)
+        else:
+            page.draw_rect(rect)
+        caption = "Figure 1: Rainfall by region"
+        start = (x0 + x1 - pm.get_text_length(caption, fontsize=10)) / 2
+        page.insert_text((start, bottom), caption, fontsize=10)
+        doc.saveIncr()
+    paper = parse_paper_pdf(path)
+    assert paper.is_two_col and paper.main_core_end_page == 5
+    assert paper.main_core_end_page_lines == 0
+    fills = paper.last_main_column_fills
+    assert tuple(y > 0 for y in fills) == columns
+    if all(columns):
+        assert fills[0] == fills[1]
+    assert max(fills) == (1 if bottom == 704 else pytest.approx(.625, abs=.01))
+    row = rows(paper, page_limit=5)["SUB.1"]
+    assert row["status"] == ("Good" if all(columns) and bottom == 704 else "Needs Revision")
+    assert not row["blocks_gate"]
