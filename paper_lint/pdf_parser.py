@@ -1104,11 +1104,14 @@ def find_table_and_figure_regions(
                 fx0, fx1 = 25.0, W - 25.0
             else:
                 fx0, fx1 = max(25.0, cx0 - 16.0), min(W - 25.0, cx1 + 16.0)
-        # Do not grow a figure crop back through a bibliography. Even
-        # single-line entries and intervening prose can precede the float.
-        bib_bottom = max((b["rect"].y1 for b in blocks_info
-                          if b["rect"].y1 < cy0 and b["rect"].x1 > fx0 and b["rect"].x0 < fx1
-                          and BIBLIOGRAPHY.fullmatch(b["first_line"])), default=None)
+        # A bibliography can continue without its heading. Search the
+        # column, since a centered caption may miss left-aligned labels.
+        bib_bottom = max((
+            b["rect"].y1 for b in blocks_info
+            if b["rect"].y1 < cy0
+            and (not is_two_col or (b["rect"].x1 > fx0 and b["rect"].x0 < fx1))
+            and (BIBLIOGRAPHY.fullmatch(b["first_line"]) or NUMBERED_ENTRY_RE.match(b["text"]))
+        ), default=None)
         top_y = bib_bottom or 40.0
         for bi in blocks_info:
             br = bi["rect"]
@@ -1120,7 +1123,7 @@ def find_table_and_figure_regions(
                 top_y = max(top_y, br.y1)
             elif CAPTION_START_RE.match(bi["text"]):
                 top_y = max(top_y, br.y1)
-            elif bib_bottom and (NUMBERED_ENTRY_RE.match(bi["text"]) or body_block(bi)):
+            elif bib_bottom and body_block(bi):
                 top_y = max(top_y, br.y1)
         frect = pymupdf.Rect(fx0, top_y + 1, fx1, cy0 - 1)
         has_gfx = False
