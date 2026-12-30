@@ -41,6 +41,9 @@ CAPTION_START_RE = re.compile(
 SECTION_HEAD_RE = re.compile(r"^(\d+(?:\.\d+)*|[IVX]+\.?|[A-Z](?:\.\d+)*)\.?\s+([A-Z0-9].{1,120})$")
 INTRO_UNNUM_RE = re.compile(r"^(?:(?:1|I)\.?\s+)?Introduction\s*$", re.I)
 REF_HEAD_RE = re.compile(r"^(?:(?:\d+\.?\s+)?)(References|Bibliography)\s*$", re.I)
+# Complete prose such as "See [1, 2, 3]." can be shorter and more
+# digit-heavy than the usual paragraph and equation filters expect.
+CITATION_SENTENCE_RE = re.compile(r"^[A-Z][A-Za-z ,'-]+\s+\[\d+(?:\s*[,;–-]\s*\d+)*\][.!?]$")
 NUMBERED_ENTRY_RE = re.compile(r"^\[(\d{1,3})\]\s+\S")
 APP_EXPLICIT_RE = re.compile(
     r"^(?:(?:\d+\.?\s+)?(?:Appendix|Appendices|Supplementary\s+Materials?|Supplemental\s+Materials?))(?:\s+.*|\s*[:.\-].*)?$",
@@ -1098,10 +1101,17 @@ def find_table_and_figure_regions(
     # bracketed number alone can also label a panel or a cited baseline.
     bib_marks = []
     frames = []
-    if fig_caps and (in_bibliography or any(
+    check_bib = bool(fig_caps) and (in_bibliography or any(
         BIBLIOGRAPHY.fullmatch(b["first_line"]) or BIBLIOGRAPHY.fullmatch(b["text"])
         for b in blocks_info
-    )):
+    ))
+
+    def sentence_block(b):
+        return (abs(b["size"] - body_sz) <= 1.0
+                and b["text"].endswith((".", "!", "?"))
+                and any(c.isalpha() for c in b["text"]))
+
+    if check_bib or (fig_caps and any(sentence_block(b) for b in blocks_info)):
         # A float can immediately follow the last entry without a new
         # section heading. Its enclosed labels are not bibliography entries.
         # TeX can paint each side of a frame as a separate rule. Join
@@ -1113,11 +1123,12 @@ def find_table_and_figure_regions(
             rect = pymupdf.Rect(bounds)
             if body_sz < rect.height < 0.9 * H and rect.width > body_sz:
                 frames.append(rect)
-            elif op != "fill-image" and max(rect.width, rect.height) > body_sz:
+            elif op != "fill-image" and max(rect.width, rect.height) > body_sz and rect.height < 0.9 * H:
                 edges.append({"rect": rect})
         if edges:
             frames.extend(r for r in page.cluster_drawings(drawings=edges)
                           if body_sz < r.height < 0.9 * H and r.width > body_sz)
+    if check_bib:
         for ln in extract_clean_lines(page, body_sz, is_two_col, exclude_rects, page_td=td):
             heading = is_section_heading_line(ln, body_sz)
             if not heading and not (in_bibliography and NUMBERED_ENTRY_RE.match(ln.text)):
@@ -1150,13 +1161,32 @@ def find_table_and_figure_regions(
             and (not is_two_col or (r.x1 > fx0 and r.x0 < fx1))
         ), default=None)
         top_y = bib_bottom or 40.0
+        # Use a frame only if it encloses the figure's text. A panel or
+        # an axis inside a larger chart is not an outer boundary.
+        frame = min((
+            r for r in frames if r.y0 >= top_y and r.height >= 25
+            and 0 <= cy0 - r.y1 <= 3 * body_sz and r.x0 < cx1 and r.x1 > cx0
+        ), key=lambda r: (r.y0, -r.width), default=None)
+        if frame is not None:
+            labels = [b["rect"] for b in blocks_info
+                      if frame.y0 < b["rect"].y1 <= cy0 - 2
+                      and b["rect"].x1 >= fx0 + 10 and b["rect"].x0 <= fx1 - 10]
+            if labels and all(frame.contains(r) for r in labels):
+                # A complete sentence immediately above the frame remains
+                # prose, even when it consists of only a word and a citation.
+                previous = max((
+                    b for b in blocks_info if top_y < b["rect"].y1 < frame.y0
+                    and b["rect"].x1 >= fx0 + 10 and b["rect"].x0 <= fx1 - 10
+                ), key=lambda b: b["rect"].y1, default=None)
+                if previous and sentence_block(previous):
+                    top_y = previous["rect"].y1
         for bi in blocks_info:
             br = bi["rect"]
             if br.y1 > cy0 - 2 or br.y1 <= top_y:
                 continue
             if br.x1 < fx0 + 10 or br.x0 > fx1 - 10:
                 continue
-            if bib_bottom and any(frame.contains(br) for frame in frames):
+            if bib_bottom and any(r.contains(br) for r in frames):
                 continue
             if bi["n_lines"] >= 2 and abs(bi["size"] - body_sz) <= 1.0 and (br.width > 0.55 * (fx1 - fx0)) and len(bi["text"]) > 100:
                 top_y = max(top_y, br.y1)
@@ -1567,6 +1597,8 @@ def is_display_math_or_noise(ln: CleanLine, body_sz: float, page_h: float = 792.
     if re.search(r"(?:\d+\.\d+%?\s*,\s*){2,}\d+\.\d+", t):
         return False
     if re.search(r"(?:19[6-9]\d|20[0-2]\d)[a-z]?[\)\]]", t) and len(t) <= 65:
+        return False
+    if CITATION_SENTENCE_RE.fullmatch(t):
         return False
     letters = sum(c.isalpha() for c in t)
     if len(t) >= 4 and letters / len(t) < 0.35 and not re.search(r"\b(the|and|for|with|from|that|this|are|was|were)\b", t, re.I):
@@ -2268,7 +2300,7 @@ def _group_lines_into_paragraphs(
     out: list[Paragraph] = []
     for sec, lns in groups:
         text = join_hyphenated_lines(lns)
-        if len(text) < 20:
+        if len(text) < 20 and not CITATION_SENTENCE_RE.fullmatch(text):
             continue
 
         # Detect paragraph lead-in bold (\paragraph{...})

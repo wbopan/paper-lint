@@ -912,3 +912,97 @@ def test_segmented_frame_after_bibliography(
     _, fonts = measure_labels(paper)
     assert len(fonts) == 1 and fonts[0]["minimum"] == 4
     assert fonts[0]["text"] == "Sample groups" and fonts[0]["zone"] == "appendix"
+
+
+@pytest.mark.parametrize("zone", ["main_core", "appendix"])
+@pytest.mark.parametrize("new_page", [False, True])
+@pytest.mark.parametrize(
+    "prose,rule,fraction",
+    [
+        (["We follow earlier studies [41, 42, 43]."], "IN.invalid_cites", "3/3"),
+        (["See [1, 2, 3]."], None, None),
+        (
+            [
+                "We follow the protocols used in earlier studies [41, 42, 43].",
+                "For comparison, see [1, 2, 3].",
+            ],
+            "C.out_of_range",
+            "3/6",
+        ),
+    ],
+)
+def test_short_prose_above_frame(tmp_path, zone, new_page, prose, rule, fraction):
+    source = tmp_path / "source.pdf"
+    target = tmp_path / "short.pdf"
+    numbered_paper(source, "", "")
+    with pm.open(source) as doc:
+        if zone == "appendix":
+            page = doc[-1]
+            page.insert_text((55, 140), "Supplementary References", fontname="hebo", fontsize=14)
+            page.insert_text((55, 170), "[11] Survey of travel in coastal cities.", fontsize=10)
+            page = doc.new_page()
+            title = "B Results"
+        else:
+            page = doc.new_page(pno=1)
+            title = "2 Results"
+        page.insert_text((55, 75), title, fontname="hebo", fontsize=14)
+        for i, sentence in enumerate(prose):
+            page.insert_text((55, 100 + i * 18), sentence, fontsize=10)
+        if new_page:
+            page = doc.new_page() if zone == "appendix" else doc.new_page(pno=2)
+        # Leave only a normal paragraph break between the short line and frame.
+        y = 80 if new_page else 115 + 18 * (len(prose) - 1)
+        corners = [(180, y), (410, y), (410, y + 85), (180, y + 85), (180, y)]
+        for start, end in zip(corners, corners[1:]):
+            page.draw_line(start, end, width=0.4)
+        page.insert_text((195, y + 20), "Small text", fontsize=4)
+        page.insert_text((195, y + 45), "See [45, 46, 47].", fontsize=10)
+        page.insert_text((310, y + 74), "Measured result", fontsize=9)
+        page.insert_text(
+            (70, y + 110),
+            "Figure 1: Estimates of trip durations across regions for the study participants.",
+            fontsize=10,
+        )
+        doc.save(target)
+    paper = parse_paper_pdf(target)
+    text = " ".join(b.text for b in spot_blocks(paper) if b.zone == zone)
+    context = " ".join(prepare(paper, supplement=True)[0])
+    for sentence in prose:
+        assert sentence in text and sentence in context
+    assert "See [45, 46, 47]." not in text
+    flags = [
+        f for f in extract_text_metrics(paper)["evidence"]["degenerate_prose_flags"]
+        if f["rule"] in {"IN.invalid_cites", "C.out_of_range"}
+    ]
+    assert [f["rule"] for f in flags] == ([rule] if rule else [])
+    if rule:
+        assert fraction in flags[0]["message"]
+        assert flags[0]["confirmed"] == (rule == "IN.invalid_cites")
+    _, fonts = measure_labels(paper)
+    assert len(fonts) == 1 and fonts[0]["minimum"] == 4
+    assert fonts[0]["text"] == "Small text" and fonts[0]["zone"] == zone
+
+
+def test_inner_panel_is_not_a_figure_boundary(tmp_path):
+    source = tmp_path / "source.pdf"
+    target = tmp_path / "panels.pdf"
+    numbered_paper(source, "[1, 2, 3]", "[1, 2, 3]")
+    with pm.open(source) as doc:
+        page = doc.new_page()
+        page.insert_text((55, 75), "B Results", fontname="hebo", fontsize=14)
+        page.insert_text((75, 150), "Small panel title", fontsize=4)
+        page.insert_text((75, 170), "See [41, 42, 43].", fontsize=10)
+        page.draw_rect((75, 180, 225, 270))
+        page.insert_text((82, 215), "City estimates", fontsize=9)
+        page.insert_text((300, 215), "Region estimates", fontsize=9)
+        page.insert_text(
+            (55, 290),
+            "Figure 1: Travel times for the two geographical units in our study.",
+            fontsize=10,
+        )
+        doc.save(target)
+    paper = parse_paper_pdf(target)
+    assert not any("[41, 42, 43]" in p.text for p in spot_blocks(paper))
+    _, fonts = measure_labels(paper)
+    assert len(fonts) == 1 and fonts[0]["minimum"] == 4
+    assert fonts[0]["text"] == "Small panel title"
